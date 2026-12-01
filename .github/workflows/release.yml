@@ -1,0 +1,258 @@
+# Release: publish one crate of this workspace to crates.io, then tag the commit.
+#
+# Started by hand (Actions > Release > Run workflow) on `main`, with the package name and the
+# version to publish. Nothing runs until a reviewer of the `release` environment approves. The
+# job then checks that the crate is a workspace member at exactly that version, that the tag
+# `<crate>-v<version>` is absent or already on this commit, and that crates.io does not hold the
+# version from another commit; builds the package without any token present
+# (`cargo publish --dry-run`); publishes it (`cargo publish --no-verify`, the build having just
+# passed); and creates the tag. A re-run after a partial failure finishes the job: a version
+# crates.io already holds from this commit is not published again, and an existing tag on this
+# commit is accepted.
+#
+# Credentials:
+# - crates.io trusted publishing, through rust-lang/crates-io-auth-action: a short-lived token
+#   from the job's OIDC identity, revoked when the job ends. Used for every release, except:
+# - CRATES_IO_FIRST_PUBLISH_TOKEN, a secret of the `release` environment holding an ordinary
+#   crates.io API token. crates.io takes a crate's first release only with such a token, so it
+#   is used when the secret is set and the crate is not on crates.io yet, and never otherwise.
+# - The job's own GITHUB_TOKEN creates the tag through the GitHub API (`contents: write`).
+#
+# One-time setup by the repository owner:
+# 1. Settings > Environments: create `release`, add yourself as its required reviewer, and limit
+#    its deployment branches to `main`.
+# 2. Before a crate's first release: create a crates.io API token with the `publish-new` scope,
+#    and store it as the `release` environment secret CRATES_IO_FIRST_PUBLISH_TOKEN. Delete the
+#    secret and revoke the token once the release is out.
+# 3. After a crate's first release: in the crate's settings on crates.io, add a trusted publisher
+#    for this repository, workflow `release.yml`, environment `release`.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      crate:
+        description: Package name of the workspace crate to publish, for example legit-hashes
+        required: true
+        type: string
+      version:
+        description: Version to publish; must equal the version in the crate's Cargo.toml
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      CRATE: ${{ inputs.crate }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Refuse anything but main, and check the inputs
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Release runs only on refs/heads/main, not on $REF."
+            exit 1
+          fi
+          if ! [[ "$CRATE" =~ ^[a-z0-9-]+$ ]]; then
+            echo "::error::The crate input must match ^[a-z0-9-]+\$."
+            exit 1
+          fi
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          if ! [[ "$VERSION" =~ $semver ]]; then
+            echo "::error::The version input must be a semantic version such as 1.2.3."
+            exit 1
+          fi
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Check the crate is a workspace member at this version
+        run: |
+          found=$(cargo metadata --format-version 1 --no-deps --locked | jq -r --arg name "$CRATE" '
+            . as $m
+            | [.packages[] | select(.name == $name and (.id as $id | $m.workspace_members | any(.[]; . == $id)))]
+            | if length == 1 then "\(.[0].version) \(.[0].publish != [])" else "" end')
+          if [ -z "$found" ]; then
+            echo "::error::$CRATE is not a member of this workspace."
+            exit 1
+          fi
+          read -r member_version publishable <<<"$found"
+          if [ "$publishable" != "true" ]; then
+            echo "::error::$CRATE sets publish = false."
+            exit 1
+          fi
+          if [ "$member_version" != "$VERSION" ]; then
+            echo "::error::$CRATE is at version $member_version here, not $VERSION."
+            exit 1
+          fi
+
+      - name: Plan (tag, crates.io, credential)
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIRST_TOKEN: ${{ secrets.CRATES_IO_FIRST_PUBLISH_TOKEN }}
+        run: |
+          tag="$CRATE-v$VERSION"
+          head=$(git rev-parse HEAD)
+
+          # The commit the tag names, or nothing when there is no such tag.
+          tag_commit=""
+          if ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" 2>"$RUNNER_TEMP/tag.err"); then
+            tag_commit=$(jq -r .object.sha <<<"$ref")
+            if [ "$(jq -r .object.type <<<"$ref")" = "tag" ]; then
+              tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_commit" --jq .object.sha)
+            fi
+          elif ! grep -q "HTTP 404" "$RUNNER_TEMP/tag.err"; then
+            cat "$RUNNER_TEMP/tag.err"
+            echo "::error::Could not read the tag $tag."
+            exit 1
+          fi
+          if [ -n "$tag_commit" ] && [ "$tag_commit" != "$head" ]; then
+            echo "::error::Tag $tag already exists on $tag_commit, not on this commit ($head)."
+            exit 1
+          fi
+
+          # The crate's entry in the crates.io sparse index.
+          case ${#CRATE} in
+            1) index_path="1/$CRATE" ;;
+            2) index_path="2/$CRATE" ;;
+            3) index_path="3/${CRATE:0:1}/$CRATE" ;;
+            *) index_path="${CRATE:0:2}/${CRATE:2:2}/$CRATE" ;;
+          esac
+          status=$(curl -sS -o "$RUNNER_TEMP/index.jsonl" -w '%{http_code}' "https://index.crates.io/$index_path")
+          case "$status" in
+            200) crate_exists=true ;;
+            404 | 410 | 451) crate_exists=false ;;
+            *)
+              echo "::error::The crates.io index answered HTTP $status for $CRATE."
+              exit 1
+              ;;
+          esac
+          version_published=false
+          if [ "$crate_exists" = "true" ] &&
+            jq -e -s --arg v "$VERSION" 'any(.[]; .vers == $v)' "$RUNNER_TEMP/index.jsonl" >/dev/null; then
+            version_published=true
+          fi
+
+          # A version already on crates.io is skipped only when it was published from this commit.
+          if [ "$version_published" = "true" ]; then
+            curl -sSfL -o "$RUNNER_TEMP/published.crate" \
+              "https://static.crates.io/crates/$CRATE/$CRATE-$VERSION.crate"
+            published_commit=$(tar -xzOf "$RUNNER_TEMP/published.crate" "$CRATE-$VERSION/.cargo_vcs_info.json" \
+              2>/dev/null | jq -r '.git.sha1 // empty' || true)
+            if [ "$published_commit" != "$head" ]; then
+              echo "::error::crates.io already holds $CRATE $VERSION, published from ${published_commit:-an unrecorded commit}, not from this commit ($head)."
+              exit 1
+            fi
+            echo "$CRATE $VERSION is already on crates.io from this commit: not publishing again."
+          fi
+
+          credential=trusted
+          if [ "$crate_exists" = "false" ] && [ -n "$FIRST_TOKEN" ]; then
+            credential=first-token
+          fi
+
+          {
+            echo "tag=$tag"
+            echo "head=$head"
+            echo "publish=$([ "$version_published" = "true" ] && echo false || echo true)"
+            echo "create_tag=$([ -z "$tag_commit" ] && echo true || echo false)"
+            echo "credential=$credential"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Build the package (no token present)
+        if: steps.plan.outputs.publish == 'true'
+        run: cargo publish -p "$CRATE" --locked --dry-run
+
+      - name: Get a crates.io token (trusted publishing)
+        id: auth
+        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.credential == 'trusted'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          CREDENTIAL: ${{ steps.plan.outputs.credential }}
+          TRUSTED_TOKEN: ${{ steps.auth.outputs.token }}
+          FIRST_TOKEN: ${{ steps.plan.outputs.credential == 'first-token' && secrets.CRATES_IO_FIRST_PUBLISH_TOKEN || '' }}
+        run: |
+          if [ "$CREDENTIAL" = "first-token" ]; then
+            echo "Publishing with the first-release token."
+            token=$FIRST_TOKEN
+          else
+            echo "Publishing with trusted publishing."
+            token=$TRUSTED_TOKEN
+          fi
+          unset TRUSTED_TOKEN FIRST_TOKEN
+          if [ -z "$token" ]; then
+            echo "::error::No crates.io token for credential $CREDENTIAL."
+            exit 1
+          fi
+          export CARGO_REGISTRY_TOKEN="$token"
+          unset token
+          cargo publish -p "$CRATE" --locked --no-verify
+
+      - name: Tag
+        if: steps.plan.outputs.create_tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          HEAD_SHA: ${{ steps.plan.outputs.head }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$HEAD_SHA" \
+            >/dev/null 2>"$RUNNER_TEMP/create.err"; then
+            echo "Created tag $TAG on $HEAD_SHA."
+            exit 0
+          fi
+          # The tag may have appeared since the plan: accept it only on this commit.
+          if ! ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG"); then
+            cat "$RUNNER_TEMP/create.err"
+            echo "::error::Could not create the tag $TAG."
+            exit 1
+          fi
+          existing=$(jq -r .object.sha <<<"$ref")
+          if [ "$(jq -r .object.type <<<"$ref")" = "tag" ]; then
+            existing=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$existing" --jq .object.sha)
+          fi
+          if [ "$existing" != "$HEAD_SHA" ]; then
+            echo "::error::Tag $TAG exists on $existing, not on $HEAD_SHA."
+            exit 1
+          fi
+          echo "Tag $TAG is already on $HEAD_SHA."
+
+      - name: Summary
+        env:
+          PUBLISHED: ${{ steps.plan.outputs.publish }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          if [ "$PUBLISHED" = "true" ]; then
+            echo "Published $CRATE $VERSION and tagged $TAG." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "$CRATE $VERSION was already on crates.io from this commit; tag $TAG is in place." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
