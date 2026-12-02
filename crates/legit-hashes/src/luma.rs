@@ -238,7 +238,7 @@ fn check_dimensions(width: u32, height: u32) -> Result<()> {
 }
 
 /// Check the sides, and that `actual` bytes is `channels` bytes for each pixel.
-fn check_size(width: u32, height: u32, channels: usize, actual: usize) -> Result<()> {
+pub(crate) fn check_size(width: u32, height: u32, channels: usize, actual: usize) -> Result<()> {
     check_dimensions(width, height)?;
     // On a 32-bit target the product can overflow; no slice is that long, so the lengths differ...
     let expected = (width as usize)

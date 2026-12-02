@@ -10,17 +10,15 @@ repository = "https://github.com/mferrara/legit-rs"
 
 # Every dependency version lives here. A crate's own manifest says `<name>.workspace = true`.
 [workspace.dependencies]
-# The requirement allows any 0.1 patch, so an application on a newer patch can still use these
-# crates. `Cargo.lock` holds the exact version the crates are built and tested against; it moves
-# in a change of its own.
-laravel-rust = "0.1.1"
 # Default features off: a crate turns on the formats it decodes.
 image = { version = "0.25", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# SHA-1 as the MinHash feature hash, as datasketch uses it. Default features off: no `alloc` or
+# OID support, only the hash.
+sha1 = { version = "0.11", default-features = false }
 # Default features off: only `sip::SipHasher24` is used, which needs no `std`.
 siphasher = { version = "1", default-features = false }
-tokio = { version = "1", features = ["macros", "rt"] }
 
 # The same lints the framework builds with.
 [workspace.lints.clippy]
