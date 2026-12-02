@@ -1,0 +1,47 @@
+{"id":"png-every-image-definition","options":{"definitions":[{"id":"average-v1"},{"chunk_keys":4,"id":"difference-v1"},{"id":"perceptual-v1"},{"chunk_keys":16,"id":"pdq-v1"},{"id":"blockhash-v1"}],"format":1},"path":"files/scene.png"}
+{"id":"jpeg-every-image-definition","options":{"definitions":[{"id":"average-v1"},{"chunk_keys":4,"id":"difference-v1"},{"id":"perceptual-v1"},{"chunk_keys":16,"id":"pdq-v1"},{"id":"blockhash-v1"}],"format":1},"path":"files/scene.jpg"}
+{"id":"jpeg-cut-half-way","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1},"path":"files/scene-cut.jpg"}
+{"id":"jpeg-orientation-ignored","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1},"path":"files/scene-rotated.jpg"}
+{"id":"jpeg-orientation-applied","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1,"orientation":"apply"},"path":"files/scene-rotated.jpg"}
+{"id":"png-alpha","options":{"definitions":[{"id":"blockhash-v1"},{"id":"pdq-v1"},{"id":"average-v1"}],"format":1},"path":"files/alpha.png"}
+{"id":"png-grey","options":{"definitions":[{"id":"pdq-v1"},{"id":"difference-v1"}],"format":1},"path":"files/grey.png"}
+{"id":"jpeg-grey","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1},"path":"files/grey.jpg"}
+{"id":"png-grey-alpha","options":{"definitions":[{"id":"blockhash-v1"},{"id":"average-v1"}],"format":1},"path":"files/grey-alpha.png"}
+{"id":"png-sixteen-bit","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1},"path":"files/sixteen-bit.png"}
+{"id":"luma-definitions-only","options":{"definitions":[{"id":"average-v1"},{"id":"difference-v1"},{"chunk_keys":5,"id":"perceptual-v1"}],"format":1},"path":"files/scene.png"}
+{"base64":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAApUlEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1a8CD6I8mPJgyoMpD6Y8mPJgSuXaDgoUKFCgQIFSua7jtQsUKPx2gQIFSuWdOyhQoPDOhd8uUKBUruugQIEChesKFCiV6zooUKBA4boCBUrlCR2vXaBA4bcL1xUoUCrXdTyhQIHCdQUKFCj/CMtUB8KqxIHDAAAAAElFTkSuQmCC","id":"inline-png","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1}}
+{"id":42,"options":{"definitions":[{"chunk_keys":4,"id":"simhash-v1","tokens":"words"}],"format":1},"text":"The quick brown fox jumps over the lazy dog"}
+{"id":"text-simhash-shingles","options":{"definitions":[{"id":"simhash-v1","shingle":4}],"format":1},"text":"The quick brown fox jumps over the lazy dog"}
+{"id":"text-minhash","options":{"definitions":[{"band_keys":16,"id":"minhash-v1","shingle":5},{"band_keys":32,"id":"minhash-legacy-v1","shingle":5}],"format":1},"text":"your parcel is waiting: confirm your address today"}
+{"id":"text-minhash-words","options":{"definitions":[{"id":"minhash-v1","tokens":"words"},{"id":"minhash-legacy-v1","tokens":"words"}],"format":1},"text":"your parcel is waiting: confirm your address today"}
+{"id":"text-empty","options":{"definitions":[{"band_keys":4,"id":"minhash-v1","shingle":5},{"id":"simhash-v1","tokens":"words"}],"format":1},"text":""}
+{"id":"text-unicode","options":{"definitions":[{"id":"minhash-v1","shingle":3},{"id":"simhash-v1","tokens":"words"}],"format":1},"text":"Größe: crème brûlée, 東京 ✓"}
+{"id":"definition-errors-on-an-image","options":{"definitions":[{"id":"perceptual-v2"},{"id":"simhash-v1","tokens":"words"},{"id":"minhash-v1","shingle":5},{"chunk_keys":3,"id":"pdq-v1"},{"id":"average-v1","shingle":5},{"chunk_keys":5,"id":"perceptual-v1"}],"format":1},"path":"files/scene.png"}
+{"id":"definition-errors-on-text","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"},{"id":"minhash-v1"},{"band_keys":7,"id":"minhash-v1","shingle":5},{"id":"minhash-legacy-v1","tokens":"sentences"},{"id":"simhash-v1","shingle":5,"tokens":"words"},{"id":"minhash-v1","shingle":0},{"chunk_keys":65,"id":"simhash-v1","tokens":"words"},{"bands":4,"id":"minhash-v1","shingle":5},{"id":"simhash-v1","shingle":3}],"format":1},"text":"some text"}
+{"id":"text-definition-on-an-image","options":{"definitions":[{"id":"simhash-v1","tokens":"words"}],"format":1},"path":"files/scene.png"}
+this line isn't JSON
+[1, 2, 3]
+{"options":{"definitions":[{"id":"simhash-v1","tokens":"words"}],"format":1},"text":"no id"}
+{"id":true,"options":{"definitions":[{"id":"simhash-v1","tokens":"words"}],"format":1},"text":"a boolean id"}
+{"id":"unknown-field","options":{"definitions":[{"id":"simhash-v1","tokens":"words"}],"format":1},"priority":1,"text":"x"}
+{"id":"no-source","options":{"definitions":[{"id":"simhash-v1","tokens":"words"}],"format":1}}
+{"id":"two-sources","options":{"definitions":[{"id":"simhash-v1","tokens":"words"}],"format":1},"path":"files/scene.png","text":"x"}
+{"base64":"not base64!","id":"bad-base64","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1}}
+{"id":"path-not-a-string","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1},"path":7}
+
+{"id":"no-options","text":"x"}
+{"id":"no-format","options":{"definitions":[{"id":"simhash-v1","tokens":"words"}]},"text":"x"}
+{"id":"future-format","options":{"definitions":[{"id":"simhash-v1","tokens":"words"}],"format":2},"text":"x"}
+{"id":"no-definitions","options":{"definitions":[],"format":1},"text":"x"}
+{"id":"definition-not-an-object","options":{"definitions":["pdq-v1"],"format":1},"text":"x"}
+{"id":"unknown-orientation","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1,"orientation":"rotate"},"path":"files/scene.png"}
+{"id":"unknown-option","options":{"definitions":[{"id":"simhash-v1","tokens":"words"}],"format":1,"resize":500},"text":"x"}
+{"id":"missing-file","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1},"path":"files/missing.png"}
+{"id":"directory","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1},"path":"files"}
+{"id":"too-wide","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1},"path":"files/too-wide.png"}
+{"id":"too-many-decoded-bytes","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1},"path":"files/too-many-bytes.png"}
+{"id":"gif","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1},"path":"files/gif-bytes.jpg"}
+{"id":"webp","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1},"path":"files/webp-bytes.jpg"}
+{"id":"html-saved-as-jpeg","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1},"path":"files/error-page.jpg"}
+{"id":"png-cut-half-way","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1},"path":"files/broken.png"}
+{"id":"empty-file","options":{"definitions":[{"id":"pdq-v1"},{"id":"perceptual-v1"}],"format":1},"path":"files/empty.jpg"}
