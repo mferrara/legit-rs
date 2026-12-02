@@ -23,14 +23,34 @@ serde_json = "1"
 sha1 = { version = "0.11", default-features = false }
 # Default features off: only `sip::SipHasher24` is used, which needs no `std`.
 siphasher = { version = "1", default-features = false }
+# SIGTERM and SIGINT as a flag, for `legit-hasher serve`'s clean shutdown, with no `unsafe` of our
+# own. Default features off: the flag API alone, without the iterator's extra thread.
+signal-hook = { version = "0.3.18", default-features = false }
 # Log lines from libraries that run unattended, such as `legit-streams`' worker loop. Default
 # features off: the logging macros alone, without `#[instrument]`.
 tracing = { version = "0.1", default-features = false, features = ["std"] }
+# Writes `legit-hasher serve`'s log lines, its own and `legit-streams`', to standard error as JSON.
+# Default features off: the formatter and its JSON output, without `env-filter`'s regular
+# expressions or terminal colours.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "std"] }
+# The small blocking HTTP client `legit-hasher serve` fetches `image_url` sources with: no async
+# runtime, a resolver it lets the caller replace (so every connection, redirects included, goes to
+# an address the caller checked), and limits on redirects, time and body size. Default features
+# off, then `rustls` (on `ring`) with the Mozilla root certificates, so nothing links a system TLS
+# library; no gzip, cookies, JSON or proxies.
+# The fetcher implements the client's unversioned resolver, connector and transport interfaces,
+# which any release may change, and its guarantees were checked against the source of exactly
+# `ureq` 3.5.2 and `ureq-proto` 0.7.1, so both are pinned. Raising either pin means reading the
+# fetcher against the new source again and rerunning its tests.
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+# The HTTP/1.1 protocol layer of `ureq`, named only to pin it (see `ureq`). Its `client` feature
+# is the one `ureq` 3.5.2 turns on, so the pin adds none.
+ureq-proto = { version = "=0.7.1", default-features = false, features = ["client"] }
 # Unique, time-ordered identifiers: `legit-streams` generates task ids as `{app}_{ULID}`. Its
 # default `std` feature brings the random source.
 ulid = "1.2"
 
-# The same lints the framework builds with.
+# The lints every crate in this workspace builds with.
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 cast_lossless = "warn"
