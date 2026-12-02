@@ -12,28 +12,38 @@ use image::codecs::png::PngEncoder;
 use image::imageops::{self, FilterType};
 use image::{ExtendedColorType, ImageEncoder, RgbImage};
 use legit_hashes::{
-    Algorithm, DECODE_MAX_DIMENSION, DECODE_MAX_INPUT, Error, Hash, LumaBuf, decode_luma_v1, simhash_v1, words_v1,
+    Algorithm, DECODE_MAX_DIMENSION, DECODE_MAX_INPUT, Error, Hash, LumaBuf, RgbaBuf, blockhash_v1, decode_luma_v1,
+    decode_rgba_v1, pdq_v1, pdq_v1_luma, simhash_v1, words_v1,
 };
 
 use crate::support::{Rng, scene};
 
 const SIDE: u32 = 256;
 const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
-const IMAGE_ALGORITHMS: [Algorithm; 3] = [Algorithm::AverageV1, Algorithm::DifferenceV1, Algorithm::PerceptualV1];
+const IMAGE_ALGORITHMS: [Algorithm; 5] = [
+    Algorithm::AverageV1,
+    Algorithm::DifferenceV1,
+    Algorithm::PerceptualV1,
+    Algorithm::PdqV1,
+    Algorithm::BlockhashV1,
+];
 
-// The bounds, for average, difference and perceptual. `measure` prints the distances they were
-// set from; with `image` 0.25.10 those were, at most: a quality 85 JPEG 0, 0 and 2; the smaller
-// copy 0, 0 and 0; the brighter copy 1, 1 and 4. Unrelated scenes were at least 11, 20 and 26
-// apart. One changed word moved the prose 1 bit, and a random text at most 5...
+// The bounds, for average, difference, perceptual, PDQ and blockhash. `measure` prints the
+// distances they were set from; with `image` 0.25.10 those were, at most: a quality 85 JPEG 0, 0,
+// 2, 28 and 2; the smaller copy 0, 0, 0, 24 and 2; the brighter copy 1, 1, 4, 48 and 1. Unrelated
+// scenes were at least 11, 20, 26, 110 and 72 apart, of 64, 64, 64, 256 and 256 bits. PDQ's are
+// its own: Meta's C++ reference gives the same two hashes for the brighter copy of scene 2, whose
+// highlights clip, and its smooth scenes leave many frequencies near the median. One changed word
+// moved the prose 1 bit, and a random text at most 5...
 
 /// The largest distance a quality 85 JPEG copy may be from the original.
-const JPEG_BOUND: [u32; 3] = [4, 4, 6];
+const JPEG_BOUND: [u32; 5] = [4, 4, 6, 36, 8];
 /// The largest distance a copy with about half the area may be from the original.
-const RESIZE_BOUND: [u32; 3] = [4, 4, 6];
+const RESIZE_BOUND: [u32; 5] = [4, 4, 6, 32, 8];
 /// The largest distance a copy 24 levels brighter may be from the original.
-const BRIGHTER_BOUND: [u32; 3] = [4, 4, 8];
+const BRIGHTER_BOUND: [u32; 5] = [4, 4, 8, 56, 6];
 /// The smallest distance between two unrelated scenes.
-const UNRELATED_BOUND: [u32; 3] = [6, 12, 14];
+const UNRELATED_BOUND: [u32; 5] = [6, 12, 14, 90, 56];
 /// The largest distance one changed word may move the hash of [`TEXT`].
 const ONE_WORD_BOUND: u32 = 6;
 /// The largest distance one changed word may move the hash of a random 200-word text.
@@ -55,8 +65,9 @@ fn jpeg(width: u32, height: u32, rgb: &[u8], quality: u8) -> Vec<u8> {
     bytes
 }
 
+/// Hash RGB pixels: the v1 image hashes through `luma_v1`, the colour ones as they are.
 fn hash_rgb(algorithm: Algorithm, width: u32, height: u32, rgb: &[u8]) -> legit_hashes::Result<Hash> {
-    algorithm.hash_luma(LumaBuf::from_rgb8_v1(width, height, rgb)?.view())
+    algorithm.hash_rgba(RgbaBuf::from_rgb8(width, height, rgb)?.view())
 }
 
 /// The distance from each scene's hash to the hash of its edited copy, for one algorithm.
@@ -345,5 +356,166 @@ fn measure() -> legit_hashes::Result<()> {
     }
     println!("text one word: {}", one_word_distance()?);
     println!("random texts one word: {:?}", random_one_word_distances()?.iter().max());
+    Ok(())
+}
+
+/// The encoded files `tools/hash-ref/capture_pdq_blockhash.py` wrote with Pillow, and the hashes
+/// the references give for the pixels Pillow decodes from them.
+fn committed_files() -> serde_json::Value {
+    serde_json::from_str(include_str!("fixtures/pdq-blockhash.json")).expect("the reference file is JSON")
+}
+
+fn committed_file(name: &str) -> &'static [u8] {
+    match name {
+        "scene.png" => include_bytes!("fixtures/files/scene.png"),
+        "scene-q90.jpg" => include_bytes!("fixtures/files/scene-q90.jpg"),
+        "badge.png" => include_bytes!("fixtures/files/badge.png"),
+        "scene-grey.png" => include_bytes!("fixtures/files/scene-grey.png"),
+        other => panic!("no committed file `{other}`"),
+    }
+}
+
+/// A stored hash from the reference file.
+fn reference_hash(algorithm: Algorithm, entry: &serde_json::Value, key: &str) -> Hash {
+    Hash::from_hex(algorithm, entry[key].as_str().expect("the hash is a string")).expect("the reference hex is valid")
+}
+
+/// The largest distance from a hash of a JPEG file to the reference's hash of the same file,
+/// decoded by Pillow: Meta's rule for a PDQ implementation, 10 bits when the quality is 80 or
+/// more, and for blockhash a bound set from the measured 2 bits. `image` 0.25.10 measured 0 and 2.
+const OTHER_DECODER_BOUND: [u32; 2] = [10, 8];
+
+/// The largest distance from `pdq-v1` of a greyscale file, hashed as RGB, to the reference's
+/// file hasher, which takes the levels as luma. Measured 0 on the committed file.
+const GREY_AS_RGB_BOUND: u32 = 8;
+
+#[test]
+fn committed_files_hash_as_the_references_hash_them() -> legit_hashes::Result<()> {
+    let reference = committed_files();
+    let entries = reference["files"]["entries"]
+        .as_array()
+        .expect("the files have entries");
+    assert_eq!(entries.len(), 4);
+    for entry in entries {
+        let name = entry["file"].as_str().expect("the file has a name");
+        let file = committed_file(name);
+        let image = decode_rgba_v1(file)?;
+        let pdq = pdq_v1(image.view());
+        let blockhash = blockhash_v1(image.view());
+        let (pdq_reference, blockhash_reference) = (
+            reference_hash(Algorithm::PdqV1, entry, "pdq"),
+            reference_hash(Algorithm::BlockhashV1, entry, "blockhash"),
+        );
+        let quality = entry["quality"].as_u64().expect("the quality is a number");
+        assert_eq!(Algorithm::PdqV1.hash_encoded(file)?, pdq.hash);
+        assert_eq!(Algorithm::BlockhashV1.hash_encoded(file)?, blockhash);
+        match name {
+            // A PNG decodes to the same pixels everywhere, so the hashes are the reference's...
+            "scene.png" | "badge.png" => {
+                assert_eq!(pdq.hash, pdq_reference, "{name}");
+                assert_eq!(u64::from(pdq.quality), quality, "{name}");
+                assert_eq!(blockhash, blockhash_reference, "{name}");
+            }
+            // ...and a greyscale one too, through the greyscale path the reference takes for it.
+            "scene-grey.png" => {
+                let grey = pdq_v1_luma(decode_luma_v1(file)?.view());
+                assert_eq!(grey.hash, pdq_reference);
+                assert_eq!(u64::from(grey.quality), quality);
+                assert!(pdq.hash.distance(&pdq_reference)? <= GREY_AS_RGB_BOUND);
+                assert_eq!(blockhash, blockhash_reference);
+            }
+            // A JPEG decoder rounds its own way...
+            "scene-q90.jpg" => {
+                assert!(quality >= 80, "Meta's rule applies at quality 80 or more");
+                assert!(pdq.hash.distance(&pdq_reference)? <= OTHER_DECODER_BOUND[0]);
+                assert!(blockhash.distance(&blockhash_reference)? <= OTHER_DECODER_BOUND[1]);
+            }
+            other => panic!("no expectation for `{other}`"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn files_decode_to_rgba_as_the_v1_conversion_says() -> legit_hashes::Result<()> {
+    let rgb = scene(8, 4, 10);
+    let opaque = RgbaBuf::from_rgb8(8, 4, &rgb)?;
+    assert_eq!(decode_rgba_v1(&png(8, 4, &rgb, ExtendedColorType::Rgb8))?, opaque);
+
+    let (pixels, _) = rgb.as_chunks::<3>();
+    let rgba: Vec<u8> = pixels
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &[red, green, blue])| [red, green, blue, (i * 9) as u8])
+        .collect();
+    let decoded = decode_rgba_v1(&png(8, 4, &rgba, ExtendedColorType::Rgba8))?;
+    assert_eq!(decoded.pixels(), rgba, "alpha is kept");
+
+    let levels: Vec<u8> = (0..32).map(|i| (i * 8) as u8).collect();
+    let grey = decode_rgba_v1(&png(8, 4, &levels, ExtendedColorType::L8))?;
+    assert_eq!(grey, RgbaBuf::from_luma(legit_hashes::Luma::new(8, 4, &levels)?));
+    let grey_alpha: Vec<u8> = levels.iter().flat_map(|&v| [v, 255 - v]).collect();
+    let decoded = decode_rgba_v1(&png(8, 4, &grey_alpha, ExtendedColorType::La8))?;
+    let expected: Vec<u8> = levels.iter().flat_map(|&v| [v, v, v, 255 - v]).collect();
+    assert_eq!(decoded.pixels(), expected);
+    Ok(())
+}
+
+#[test]
+fn sixteen_bit_samples_narrow_to_the_nearest_eight_bit_value() -> legit_hashes::Result<()> {
+    // (s + 128) / 257: 128 is still 0, 129 is 1, 32,896 is 128, 65,406 is 254, 65,535 is 255...
+    let samples: [u16; 6] = [0, 128, 129, 32_896, 65_406, 65_535];
+    let narrowed: [u8; 6] = [0, 0, 1, 128, 254, 255];
+    let bytes = |values: &[u16]| -> Vec<u8> { values.iter().flat_map(|value| value.to_ne_bytes()).collect() };
+
+    let grey = decode_rgba_v1(&png(6, 1, &bytes(&samples), ExtendedColorType::L16))?;
+    let expected: Vec<u8> = narrowed.iter().flat_map(|&v| [v, v, v, 255]).collect();
+    assert_eq!(grey.pixels(), expected);
+
+    let rgb: Vec<u16> = samples.iter().flat_map(|&s| [s, 65_535 - s, s]).collect();
+    let decoded = decode_rgba_v1(&png(6, 1, &bytes(&rgb), ExtendedColorType::Rgb16))?;
+    // The green samples, 65,535 - s, are 65,535, 65,407, 65,406, 32,639, 129 and 0...
+    let green: [u8; 6] = [255, 255, 254, 127, 1, 0];
+    let expected: Vec<u8> = narrowed.iter().zip(green).flat_map(|(&v, w)| [v, w, v, 255]).collect();
+    assert_eq!(decoded.pixels(), expected);
+
+    let rgba: Vec<u16> = samples.iter().flat_map(|&s| [s, s, s, s]).collect();
+    let decoded = decode_rgba_v1(&png(6, 1, &bytes(&rgba), ExtendedColorType::Rgba16))?;
+    let expected: Vec<u8> = narrowed.iter().flat_map(|&v| [v; 4]).collect();
+    assert_eq!(decoded.pixels(), expected);
+
+    let grey_alpha: Vec<u16> = samples.iter().flat_map(|&s| [s, 65_535]).collect();
+    let decoded = decode_rgba_v1(&png(6, 1, &bytes(&grey_alpha), ExtendedColorType::La16))?;
+    let expected: Vec<u8> = narrowed.iter().flat_map(|&v| [v, v, v, 255]).collect();
+    assert_eq!(decoded.pixels(), expected);
+    Ok(())
+}
+
+#[test]
+fn rgba_decoding_refuses_what_luma_decoding_refuses() {
+    assert!(matches!(decode_rgba_v1(b"not an image"), Err(Error::Decode(_))));
+    let file = png(8, 8, &[0; 64 * 3], ExtendedColorType::Rgb8);
+    assert!(matches!(decode_rgba_v1(&file[..file.len() / 2]), Err(Error::Decode(_))));
+    let wide = DECODE_MAX_DIMENSION + 1;
+    let file = png(wide, 1, &vec![0; wide as usize], ExtendedColorType::L8);
+    assert!(matches!(decode_rgba_v1(&file), Err(Error::Decode(_))));
+    let mut padded = jpeg(16, 16, &scene(16, 16, 8), 85);
+    padded.resize(DECODE_MAX_INPUT + 1, 0);
+    assert!(matches!(decode_rgba_v1(&padded), Err(Error::Decode(_))));
+    assert!(matches!(Algorithm::PdqV1.hash_encoded(&padded), Err(Error::Decode(_))));
+}
+
+#[test]
+fn the_fixtures_stay_under_200_kb() -> std::io::Result<()> {
+    fn size(path: &std::path::Path) -> std::io::Result<u64> {
+        if path.is_dir() {
+            std::fs::read_dir(path)?.map(|entry| size(&entry?.path())).sum()
+        } else {
+            Ok(path.metadata()?.len())
+        }
+    }
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let total = size(&fixtures)?;
+    assert!(total < 200 * 1024, "{total} bytes");
     Ok(())
 }

@@ -1,14 +1,15 @@
 [package]
 name = "legit-hashes"
-description = "Versioned similarity hashes of images and text, with Hamming distance and index keys for finding near matches"
-version = "0.1.0"
+description = "Versioned similarity hashes of images and text, and MinHash set signatures, with index keys for finding near matches"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
 documentation = "https://docs.rs/legit-hashes"
-keywords = ["perceptual-hash", "phash", "simhash", "similarity", "hamming"]
+homepage = "https://legitphp.com/crates/legit-hashes"
+keywords = ["perceptual-hash", "phash", "simhash", "minhash", "similarity"]
 categories = ["multimedia::images", "text-processing", "algorithms"]
 # The tests are grouped into one binary.
 autotests = false
@@ -21,12 +22,13 @@ path = "tests/suite.rs"
 default = []
 ## Hash encoded PNG and JPEG files, decoded with the `image` crate.
 image = ["dep:image", "image/png", "image/jpeg"]
-## Serialize and deserialize `Hash` and `Algorithm` as their string forms.
+## Serialize and deserialize `Hash`, `Algorithm`, `Signature` and `SignatureAlgorithm` as their string forms.
 serde = ["dep:serde"]
 
 [dependencies]
 image = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
+sha1.workspace = true
 siphasher.workspace = true
 
 [dev-dependencies]

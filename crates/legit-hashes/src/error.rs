@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::Algorithm;
+use crate::{Algorithm, SignatureAlgorithm};
 
 /// The result of a fallible operation in this crate.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -63,7 +63,7 @@ pub enum Error {
         /// The algorithm of the hash.
         algorithm: Algorithm,
     },
-    /// A chunk count outside `1..=bits`.
+    /// A chunk count outside `1..=bits`, or one that leaves a chunk wider than 64 bits.
     ChunkCount {
         /// The count asked for.
         count: u32,
@@ -72,6 +72,33 @@ pub enum Error {
     },
     /// A shingle size of 0.
     ShingleSize,
+    /// The id of a signature algorithm, such as `minhash-v1`, read as a bit-hash algorithm.
+    NotABitHash(SignatureAlgorithm),
+    /// The id of a bit-hash algorithm, such as `simhash-v1`, read as a signature algorithm.
+    NotASignature(Algorithm),
+    /// Two signatures compared or combined across algorithms or versions.
+    SignatureMismatch {
+        /// The algorithm of the signature compared from.
+        left: SignatureAlgorithm,
+        /// The algorithm of the signature compared to.
+        right: SignatureAlgorithm,
+    },
+    /// Hex, bytes or values of the wrong length for the signature algorithm.
+    SignatureLength {
+        /// The algorithm the signature was read for.
+        algorithm: SignatureAlgorithm,
+        /// The length the algorithm needs, in hex digits, bytes or values as the input is.
+        expected: usize,
+        /// The length given.
+        actual: usize,
+    },
+    /// A band count that doesn't divide the signature's values into equal bands.
+    BandCount {
+        /// The count asked for.
+        bands: u32,
+        /// The number of values in the signature.
+        values: u32,
+    },
     /// An encoded image that couldn't be decoded, or that is over the decoder limits.
     #[cfg(feature = "image")]
     Decode(String),
@@ -119,10 +146,38 @@ impl fmt::Display for Error {
                     "`{algorithm}` hashes aren't 64 bits wide, so they have no integer form"
                 )
             }
-            Self::ChunkCount { count, bits } => {
-                write!(f, "can't split `{bits}` bits into `{count}` chunks; use 1 to `{bits}`")
-            }
+            Self::ChunkCount { count, bits } => write!(
+                f,
+                "can't split `{bits}` bits into `{count}` chunks; use {} to `{bits}`",
+                bits.div_ceil(64)
+            ),
             Self::ShingleSize => f.write_str("a shingle must be at least 1 character long"),
+            Self::NotABitHash(algorithm) => {
+                write!(
+                    f,
+                    "`{algorithm}` makes signatures, not bit hashes; read it as a `Signature`"
+                )
+            }
+            Self::NotASignature(algorithm) => {
+                write!(f, "`{algorithm}` makes bit hashes, not signatures; read it as a `Hash`")
+            }
+            Self::SignatureMismatch { left, right } => write!(
+                f,
+                "can't compare signatures of different algorithms, `{left}` and `{right}`"
+            ),
+            Self::SignatureLength { algorithm, actual, .. } => {
+                let values = algorithm.value_count();
+                write!(
+                    f,
+                    "`{algorithm}` signatures are `{}` hex digits, `{}` bytes or `{values}` values long, not `{actual}`",
+                    values * 8,
+                    values * 4
+                )
+            }
+            Self::BandCount { bands, values } => write!(
+                f,
+                "can't split `{values}` values into `{bands}` equal bands; use a divisor of `{values}`"
+            ),
             #[cfg(feature = "image")]
             Self::Decode(message) => write!(f, "couldn't decode the image: {message}"),
         }

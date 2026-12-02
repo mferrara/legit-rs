@@ -1,0 +1,1259 @@
+{
+ "about": "Tier B reference for legit-hashes' pdq-v1 and blockhash-v1. Written by tools/hash-ref/capture_pdq_blockhash.py; do not edit by hand.",
+ "tools": {
+  "python": "3.14.4",
+  "machine": "x86_64",
+  "g++": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+  "ThreatExchange": "4af74a5ef94ff58b5744379a017b1f44be18bd3a",
+  "blockhash-python": "f28b741a1f6bfff25763ae42dc2190051079998c",
+  "blockhash": "a8150ecbeda719afcf8af559f3b7d7e98d941152",
+  "pdqhash": "0.2.9",
+  "Pillow": "13.0.0",
+  "numpy": "2.5.5"
+ },
+ "checks": {
+  "pdq_o2_identical": true,
+  "pdqhash_identical": 44,
+  "pdq_fma_build_differs": [
+   "checker-64x64",
+   "flat-colour-200x150",
+   "noise-16x16",
+   "gradient-200x150",
+   "gradient-1023x17"
+  ],
+  "blockhash_c_differs": [
+   "noise-17x17",
+   "noise-15x15",
+   "noise-20x20"
+  ]
+ },
+ "pdq": {
+  "entries": [
+   {
+    "name": "noise-64x64-a",
+    "generator": {
+     "kind": "noise",
+     "seed": 1
+    },
+    "width": 64,
+    "height": 64,
+    "fnv1a64": "913fa8a42521a362",
+    "path": "rgb",
+    "hash": "e3b0af44a1ddd62823ea12e3e38da1862a67a0d166d2b5ce723aa99b73a33ea1",
+    "quality": 100
+   },
+   {
+    "name": "noise-64x64-b",
+    "generator": {
+     "kind": "noise",
+     "seed": 2
+    },
+    "width": 64,
+    "height": 64,
+    "fnv1a64": "598d28212496416a",
+    "path": "rgb",
+    "hash": "09e2616d974592c661994b00d79fd514bdfeb7902979a710e12cff859cada94c",
+    "quality": 100
+   },
+   {
+    "name": "gradient-64x64",
+    "generator": {
+     "kind": "gradient"
+    },
+    "width": 64,
+    "height": 64,
+    "fnv1a64": "4507c741bc54aec1",
+    "path": "rgb",
+    "hash": "2aaa67dfd04125558cfb5a0ac4aa519fcb4178958a3359eacf125146cf3d79e2",
+    "quality": 44
+   },
+   {
+    "name": "checker-64x64",
+    "generator": {
+     "kind": "checker",
+     "cell": 4
+    },
+    "width": 64,
+    "height": 64,
+    "fnv1a64": "11a82614208e5325",
+    "path": "rgb",
+    "hash": "55557577555577550000dd5d002077dd000077fd5555fdd75555d5750000ffdf",
+    "quality": 100
+   },
+   {
+    "name": "rings-64x64",
+    "generator": {
+     "kind": "rings",
+     "cx": 20,
+     "cy": 40
+    },
+    "width": 64,
+    "height": 64,
+    "fnv1a64": "005546bca6ed4e2f",
+    "path": "rgb",
+    "hash": "d90e3b4f68642b6e296ebb7e2572a57235b015b154812b7d48cfbd26529156b1",
+    "quality": 100
+   },
+   {
+    "name": "flat-grey-64x64",
+    "generator": {
+     "kind": "flat",
+     "rgba": [
+      128,
+      128,
+      128,
+      255
+     ]
+    },
+    "width": 64,
+    "height": 64,
+    "fnv1a64": "65903b53c174a325",
+    "path": "rgb",
+    "hash": "000000002c4b11342c4b2c4b0000554b00002c4b113411342c4b585e2c4b017e",
+    "quality": 0
+   },
+   {
+    "name": "flat-black-64x64",
+    "generator": {
+     "kind": "flat",
+     "rgba": [
+      0,
+      0,
+      0,
+      255
+     ]
+    },
+    "width": 64,
+    "height": 64,
+    "fnv1a64": "6927fac75e74a325",
+    "path": "rgb",
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "quality": 0
+   },
+   {
+    "name": "flat-colour-200x150",
+    "generator": {
+     "kind": "flat",
+     "rgba": [
+      200,
+      30,
+      90,
+      255
+     ]
+    },
+    "width": 200,
+    "height": 150,
+    "fnv1a64": "efd717c45ae46305",
+    "path": "rgb",
+    "hash": "ffffffff00000000ffffffffffffffff0000000000000000ffff0000ffff0000",
+    "quality": 0
+   },
+   {
+    "name": "dot-1x1",
+    "generator": {
+     "kind": "noise",
+     "seed": 3
+    },
+    "width": 1,
+    "height": 1,
+    "fnv1a64": "12f3d52039c386c8",
+    "path": "rgb",
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "quality": 0
+   },
+   {
+    "name": "noise-4x4",
+    "generator": {
+     "kind": "noise",
+     "seed": 4
+    },
+    "width": 4,
+    "height": 4,
+    "fnv1a64": "bfdb47e4927e36cf",
+    "path": "rgb",
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "quality": 0
+   },
+   {
+    "name": "gradient-4x80",
+    "generator": {
+     "kind": "gradient"
+    },
+    "width": 4,
+    "height": 80,
+    "fnv1a64": "34e5462546cb43a4",
+    "path": "rgb",
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "quality": 0
+   },
+   {
+    "name": "gradient-80x4",
+    "generator": {
+     "kind": "gradient"
+    },
+    "width": 80,
+    "height": 4,
+    "fnv1a64": "a4741738293aaa14",
+    "path": "rgb",
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "quality": 0
+   },
+   {
+    "name": "noise-5x5",
+    "generator": {
+     "kind": "noise",
+     "seed": 5
+    },
+    "width": 5,
+    "height": 5,
+    "fnv1a64": "77da68cd3e039625",
+    "path": "rgb",
+    "hash": "3b0e96a5c4f1695a318c3d8f3b0ec370c6f196a53b0e96a5c4f1695a390e3c8f",
+    "quality": 100
+   },
+   {
+    "name": "gradient-5x9",
+    "generator": {
+     "kind": "gradient"
+    },
+    "width": 5,
+    "height": 9,
+    "fnv1a64": "dbb728bbce0527c7",
+    "path": "rgb",
+    "hash": "91a464d9b18c9b26c6739b26c6f19b26390e64d9318c64d96e5b9b266e5b9b26",
+    "quality": 68
+   },
+   {
+    "name": "checker-7x7",
+    "generator": {
+     "kind": "checker",
+     "cell": 1
+    },
+    "width": 7,
+    "height": 7,
+    "fnv1a64": "f0684da3d83546e0",
+    "path": "rgb",
+    "hash": "906e6a842f903ed56e853fd17ec06fc52e852e84952b6ad1d47b2e91d03b3ac4",
+    "quality": 100
+   },
+   {
+    "name": "noise-16x16",
+    "generator": {
+     "kind": "noise",
+     "seed": 6
+    },
+    "width": 16,
+    "height": 16,
+    "fnv1a64": "961994c52847828c",
+    "path": "rgb",
+    "hash": "6300636c49208e1d47f87da119c690be46f853ba57e77eb3b07c2f7605eaaa89",
+    "quality": 100
+   },
+   {
+    "name": "checker-16x16",
+    "generator": {
+     "kind": "checker",
+     "cell": 2
+    },
+    "width": 16,
+    "height": 16,
+    "fnv1a64": "0d75a98d622e0425",
+    "path": "rgb",
+    "hash": "2a7ff5005d0057a87d085f00005577aa5f28005f57a002d70a5f80ddfd00225d",
+    "quality": 100
+   },
+   {
+    "name": "noise-31x47",
+    "generator": {
+     "kind": "noise",
+     "seed": 7
+    },
+    "width": 31,
+    "height": 47,
+    "fnv1a64": "7fc007cbebb83200",
+    "path": "rgb",
+    "hash": "c6c01f0402d57d172f3ac08b792ec2e51bc391176475e2c3638630796eef7f33",
+    "quality": 100
+   },
+   {
+    "name": "rings-33x17",
+    "generator": {
+     "kind": "rings",
+     "cx": 10,
+     "cy": 5
+    },
+    "width": 33,
+    "height": 17,
+    "fnv1a64": "4ceee00d1de33874",
+    "path": "rgb",
+    "hash": "94a66d4baa95d2aa2555d954b2b24d2d125bec969365656a9ad265a54b59b6a6",
+    "quality": 100
+   },
+   {
+    "name": "noise-63x63",
+    "generator": {
+     "kind": "noise",
+     "seed": 8
+    },
+    "width": 63,
+    "height": 63,
+    "fnv1a64": "ee8eb4704ae86fed",
+    "path": "rgb",
+    "hash": "71bffe2b3f5a7f004d9081dc9c2d64888d1f83e6bcd38c0c099684a5f9ca6a57",
+    "quality": 100
+   },
+   {
+    "name": "noise-65x65",
+    "generator": {
+     "kind": "noise",
+     "seed": 9
+    },
+    "width": 65,
+    "height": 65,
+    "fnv1a64": "39a9bfaf23d9c89e",
+    "path": "rgb",
+    "hash": "70d1834fe2f51a3878244ef82467a6fb9212edbe45aaaf27720523b2ec311b5e",
+    "quality": 100
+   },
+   {
+    "name": "gradient-63x65",
+    "generator": {
+     "kind": "gradient"
+    },
+    "width": 63,
+    "height": 65,
+    "fnv1a64": "7df0a52f7dffd765",
+    "path": "rgb",
+    "hash": "3aeb6e1ed080675f8dd97a100ceb519acf40689d8a3379e8cd3351468f3c79e2",
+    "quality": 44
+   },
+   {
+    "name": "noise-100x37",
+    "generator": {
+     "kind": "noise",
+     "seed": 10
+    },
+    "width": 100,
+    "height": 37,
+    "fnv1a64": "8144993911eb4e4f",
+    "path": "rgb",
+    "hash": "1d6d787891b8383359be353c28293dfe564ed4de86dc2c8cf6b0d49604ebd1c0",
+    "quality": 100
+   },
+   {
+    "name": "rings-37x100",
+    "generator": {
+     "kind": "rings",
+     "cx": 12,
+     "cy": 70
+    },
+    "width": 37,
+    "height": 100,
+    "fnv1a64": "d23aa24d2d091570",
+    "path": "rgb",
+    "hash": "4df6d5f6155aea29ce5195559a4ae576a5298355178a541e6a91206e9ae1f26d",
+    "quality": 100
+   },
+   {
+    "name": "checker-127x129",
+    "generator": {
+     "kind": "checker",
+     "cell": 5
+    },
+    "width": 127,
+    "height": 129,
+    "fnv1a64": "b30041e8c09664d0",
+    "path": "rgb",
+    "hash": "0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff",
+    "quality": 100
+   },
+   {
+    "name": "noise-128x128",
+    "generator": {
+     "kind": "noise",
+     "seed": 11
+    },
+    "width": 128,
+    "height": 128,
+    "fnv1a64": "b2905f22cc0adc29",
+    "path": "rgb",
+    "hash": "3a4473d838dd7fbce3a572ec48204f26db905b153f4140ec025b762ba9327e3d",
+    "quality": 100
+   },
+   {
+    "name": "rings-129x129",
+    "generator": {
+     "kind": "rings",
+     "cx": 40,
+     "cy": 90
+    },
+    "width": 129,
+    "height": 129,
+    "fnv1a64": "82fe8fffe0670b2a",
+    "path": "rgb",
+    "hash": "c8f13f160761f99e84e1c5ae3701dd8eccee4671f99e7ad048f1ff0e80e100e1",
+    "quality": 100
+   },
+   {
+    "name": "gradient-200x150",
+    "generator": {
+     "kind": "gradient"
+    },
+    "width": 200,
+    "height": 150,
+    "fnv1a64": "715dd98610654319",
+    "path": "rgb",
+    "hash": "aaaaaaaaaaaabfb7102f375d622a434a26baec28216fccc02297ecad2bb8ecd2",
+    "quality": 14
+   },
+   {
+    "name": "noise-255x256",
+    "generator": {
+     "kind": "noise",
+     "seed": 12
+    },
+    "width": 255,
+    "height": 256,
+    "fnv1a64": "24367a8e41f0559e",
+    "path": "rgb",
+    "hash": "4ed6f3bc687322dee539c706afa252ff9140f0bfa8c373795c320e2214e65411",
+    "quality": 100
+   },
+   {
+    "name": "rings-300x200",
+    "generator": {
+     "kind": "rings",
+     "cx": 90,
+     "cy": 120
+    },
+    "width": 300,
+    "height": 200,
+    "fnv1a64": "13039de9256d9e31",
+    "path": "rgb",
+    "hash": "c54fb2f4ef16ef1730f050f0c70e58e038e1cf0ecb0c78f1c70cc71c38f138f1",
+    "quality": 100
+   },
+   {
+    "name": "checker-333x251",
+    "generator": {
+     "kind": "checker",
+     "cell": 13
+    },
+    "width": 333,
+    "height": 251,
+    "fnv1a64": "29c855616ebd588d",
+    "path": "rgb",
+    "hash": "fffffd55ffff5400ffff55550000fd55d5550000fff50000fd550000f5555400",
+    "quality": 100
+   },
+   {
+    "name": "noise-257x255",
+    "generator": {
+     "kind": "noise",
+     "seed": 13
+    },
+    "width": 257,
+    "height": 255,
+    "fnv1a64": "8d04976840cfa24f",
+    "path": "rgb",
+    "hash": "759ff49e7a2be59c1bebc027793ab05ab77261e062cb84d63468602fb2c8461a",
+    "quality": 100
+   },
+   {
+    "name": "noise-512x384",
+    "generator": {
+     "kind": "noise",
+     "seed": 14
+    },
+    "width": 512,
+    "height": 384,
+    "fnv1a64": "e4bb217791302844",
+    "path": "rgb",
+    "hash": "88c7bcd0a47ec2a734ee8f2805d8f8cffdd904cb86b2b07e1621558651f51ea6",
+    "quality": 100
+   },
+   {
+    "name": "rings-640x480",
+    "generator": {
+     "kind": "rings",
+     "cx": 400,
+     "cy": 100
+    },
+    "width": 640,
+    "height": 480,
+    "fnv1a64": "d0dc2e446da971e5",
+    "path": "rgb",
+    "hash": "dcfb9b7f937f9bef608004006480208064809f7f437d9f7f9b7f933f631b2400",
+    "quality": 100
+   },
+   {
+    "name": "checker-1000x750",
+    "generator": {
+     "kind": "checker",
+     "cell": 37
+    },
+    "width": 1000,
+    "height": 750,
+    "fnv1a64": "b6b60e988197226d",
+    "path": "rgb",
+    "hash": "aaaaabaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa8aaaaaaaaaaaaaaaaaaaaa",
+    "quality": 100
+   },
+   {
+    "name": "gradient-1023x17",
+    "generator": {
+     "kind": "gradient"
+    },
+    "width": 1023,
+    "height": 17,
+    "fnv1a64": "7a32284c55b75e11",
+    "path": "rgb",
+    "hash": "b2a69359aefafa499fa55d08ca9ad5544d5dda8af125877440019f6d3df70410",
+    "quality": 34
+   },
+   {
+    "name": "noise-17x1023",
+    "generator": {
+     "kind": "noise",
+     "seed": 15
+    },
+    "width": 17,
+    "height": 1023,
+    "fnv1a64": "b91ce1c5f2402b18",
+    "path": "rgb",
+    "hash": "5a4557108d262bbe5228e04f62fe57ea8db574d8322824c137590653ef357fe5",
+    "quality": 100
+   },
+   {
+    "name": "noise-999x999",
+    "generator": {
+     "kind": "noise",
+     "seed": 16
+    },
+    "width": 999,
+    "height": 999,
+    "fnv1a64": "4905d6cd1542e362",
+    "path": "rgb",
+    "hash": "7bff0d13b7a2611493ad72256f47544b2ad5fb8ed812675165067a768e056161",
+    "quality": 100
+   },
+   {
+    "name": "rings-2048x64",
+    "generator": {
+     "kind": "rings",
+     "cx": 700,
+     "cy": 30
+    },
+    "width": 2048,
+    "height": 64,
+    "fnv1a64": "f2347c6532e19bf9",
+    "path": "rgb",
+    "hash": "ac2ad7ffac0a5555fc1503fffc0003ff3c0003ff03faa3ff03ffac00ac0082aa",
+    "quality": 100
+   },
+   {
+    "name": "noise-alpha-120x90",
+    "generator": {
+     "kind": "noise-alpha",
+     "seed": 17
+    },
+    "width": 120,
+    "height": 90,
+    "fnv1a64": "b12740e65d552c08",
+    "path": "rgb",
+    "hash": "0e1e7b05cb2fc482394896ff09dbc2bf4564d9230b4386b33fcf20bec6b143d2",
+    "quality": 100
+   },
+   {
+    "name": "hole-96x96",
+    "generator": {
+     "kind": "hole",
+     "seed": 18,
+     "rect": [
+      10,
+      20,
+      60,
+      70
+     ]
+    },
+    "width": 96,
+    "height": 96,
+    "fnv1a64": "c13d824c06fe51b2",
+    "path": "rgb",
+    "hash": "2e849441fe485f7c21fc539dd7f8171a4310950ab02cb70a27fbfb2fca5196d8",
+    "quality": 100
+   },
+   {
+    "name": "split-128x128",
+    "generator": {
+     "kind": "split"
+    },
+    "width": 128,
+    "height": 128,
+    "fnv1a64": "502bf590f7f5a325",
+    "path": "rgb",
+    "hash": "0000664400006644193b0000193b664400000000193b193b0000193bb113466c",
+    "quality": 71
+   },
+   {
+    "name": "split-200x100",
+    "generator": {
+     "kind": "split"
+    },
+    "width": 200,
+    "height": 100,
+    "fnv1a64": "0f720b32794d2c65",
+    "path": "rgb",
+    "hash": "0000cccc0000cccc333300003333cccc0000000033333333000033333333cccc",
+    "quality": 71
+   },
+   {
+    "name": "grey-gradient-300x200-rgb",
+    "generator": {
+     "kind": "grey-gradient"
+    },
+    "width": 300,
+    "height": 200,
+    "fnv1a64": "f182381b02295bbd",
+    "path": "rgb",
+    "hash": "c4046aaac4556abac4546efac80763ffc48c6abfc45d6bba892762aac4066afb",
+    "quality": 5
+   },
+   {
+    "name": "grey-gradient-300x200-grey",
+    "generator": {
+     "kind": "grey-gradient"
+    },
+    "width": 300,
+    "height": 200,
+    "fnv1a64": "f182381b02295bbd",
+    "path": "grey",
+    "hash": "c4046aaac4556abac4546efac80763ffc48c6abfc45d6bba892762aac4066afb",
+    "quality": 5
+   },
+   {
+    "name": "grey-noise-64x64-grey",
+    "generator": {
+     "kind": "grey-noise",
+     "seed": 19
+    },
+    "width": 64,
+    "height": 64,
+    "fnv1a64": "98a955b289dd2f6b",
+    "path": "grey",
+    "hash": "eba97ce03b163667f0abffd37c7d48c1ab9e21258695814887921f8853d1c417",
+    "quality": 100
+   },
+   {
+    "name": "grey-noise-150x100-grey",
+    "generator": {
+     "kind": "grey-noise",
+     "seed": 20
+    },
+    "width": 150,
+    "height": 100,
+    "fnv1a64": "30d0fc74eda8ad1c",
+    "path": "grey",
+    "hash": "da7bb4ebf50ac0b85d6b0c74315e61581898e0b07b96f645b7ba9a8ffc843421",
+    "quality": 100
+   },
+   {
+    "name": "grey-noise-4x4-grey",
+    "generator": {
+     "kind": "grey-noise",
+     "seed": 21
+    },
+    "width": 4,
+    "height": 4,
+    "fnv1a64": "29e60027c72ba5cf",
+    "path": "grey",
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "quality": 0
+   }
+  ]
+ },
+ "blockhash": {
+  "entries": [
+   {
+    "name": "noise-16x16",
+    "generator": {
+     "kind": "noise",
+     "seed": 31
+    },
+    "width": 16,
+    "height": 16,
+    "fnv1a64": "7de6469ea64394c9",
+    "hash": "d11b2a73b0e17a5c5098a1039b7fbc75d2f1cbc92e19623a553bd5ae28a1f8a1",
+    "c_hash": "d11b2a73b0e17a5c5098a1039b7fbc75d2f1cbc92e19623a553bd5ae28a1f8a1"
+   },
+   {
+    "name": "noise-32x32",
+    "generator": {
+     "kind": "noise",
+     "seed": 32
+    },
+    "width": 32,
+    "height": 32,
+    "fnv1a64": "41fbfcf880fe0f32",
+    "hash": "f2a9a60681f2fa1d607466d94ba68ddc724f740f781375e095d296d7d1d641b0",
+    "c_hash": "f2a9a60681f2fa1d607466d94ba68ddc724f740f781375e095d296d7d1d641b0"
+   },
+   {
+    "name": "noise-48x80",
+    "generator": {
+     "kind": "noise",
+     "seed": 33
+    },
+    "width": 48,
+    "height": 80,
+    "fnv1a64": "549b294acd6a48bf",
+    "hash": "21cb972e151ec6b5b5dfd600bcbc900756224f905d6afd312c350df9277b3a48",
+    "c_hash": "21cb972e151ec6b5b5dfd600bcbc900756224f905d6afd312c350df9277b3a48"
+   },
+   {
+    "name": "gradient-64x64",
+    "generator": {
+     "kind": "gradient"
+    },
+    "width": 64,
+    "height": 64,
+    "fnv1a64": "4507c741bc54aec1",
+    "hash": "003f007f00ff01ff003f007f01ff03ff003f007f01ff03ff007f00ff01ff03ff",
+    "c_hash": "003f007f00ff01ff003f007f01ff03ff003f007f01ff03ff007f00ff01ff03ff"
+   },
+   {
+    "name": "checker-64x64",
+    "generator": {
+     "kind": "checker",
+     "cell": 4
+    },
+    "width": 64,
+    "height": 64,
+    "fnv1a64": "11a82614208e5325",
+    "hash": "5555aaaa5555aaaa5555aaaa5555aaaa5555aaaa5555aaaa5555aaaa5555aaaa",
+    "c_hash": "5555aaaa5555aaaa5555aaaa5555aaaa5555aaaa5555aaaa5555aaaa5555aaaa"
+   },
+   {
+    "name": "flat-white-32x32",
+    "generator": {
+     "kind": "flat",
+     "rgba": [
+      255,
+      255,
+      255,
+      255
+     ]
+    },
+    "width": 32,
+    "height": 32,
+    "fnv1a64": "c0b014328067f325",
+    "hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "c_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+   },
+   {
+    "name": "flat-black-32x32",
+    "generator": {
+     "kind": "flat",
+     "rgba": [
+      0,
+      0,
+      0,
+      255
+     ]
+    },
+    "width": 32,
+    "height": 32,
+    "fnv1a64": "9f12bba67eb6c325",
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "c_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   {
+    "name": "flat-half-32x32",
+    "generator": {
+     "kind": "flat",
+     "rgba": [
+      128,
+      128,
+      128,
+      255
+     ]
+    },
+    "width": 32,
+    "height": 32,
+    "fnv1a64": "38a0f0819776c325",
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "c_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   {
+    "name": "flat-over-half-32x32",
+    "generator": {
+     "kind": "flat",
+     "rgba": [
+      128,
+      128,
+      129,
+      255
+     ]
+    },
+    "width": 32,
+    "height": 32,
+    "fnv1a64": "307a5cf8c344a325",
+    "hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "c_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+   },
+   {
+    "name": "flat-light-33x33",
+    "generator": {
+     "kind": "flat",
+     "rgba": [
+      200,
+      200,
+      200,
+      255
+     ]
+    },
+    "width": 33,
+    "height": 33,
+    "fnv1a64": "7dd8f88691178f80",
+    "hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "c_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+   },
+   {
+    "name": "split-64x64",
+    "generator": {
+     "kind": "split"
+    },
+    "width": 64,
+    "height": 64,
+    "fnv1a64": "0e48c960f5b70325",
+    "hash": "00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff",
+    "c_hash": "00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff"
+   },
+   {
+    "name": "split-31x31",
+    "generator": {
+     "kind": "split"
+    },
+    "width": 31,
+    "height": 31,
+    "fnv1a64": "ccfb8b374c421b98",
+    "hash": "00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff",
+    "c_hash": "00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff"
+   },
+   {
+    "name": "noise-17x17",
+    "generator": {
+     "kind": "noise",
+     "seed": 34
+    },
+    "width": 17,
+    "height": 17,
+    "fnv1a64": "c51aca09cfeacf02",
+    "hash": "8f16020619beddbd1cfe9cf4516bc380db80d1bba02aaf17fb0358a713b6901f",
+    "c_hash": "8f16020619beddbd1cfe9cf4516bc380db80d1bba02aaf17fb0358a713b6921f"
+   },
+   {
+    "name": "noise-15x15",
+    "generator": {
+     "kind": "noise",
+     "seed": 35
+    },
+    "width": 15,
+    "height": 15,
+    "fnv1a64": "3baca9432a72bcff",
+    "hash": "ff262f9e083a2872a1c62d86373633ce11da85f2cf06ce76e87e701efffe0000",
+    "c_hash": "ff262f9e087a2872a1c62d86373633ce11da85f2cf06ce76f87e701efffe0000"
+   },
+   {
+    "name": "noise-8x8",
+    "generator": {
+     "kind": "noise",
+     "seed": 36
+    },
+    "width": 8,
+    "height": 8,
+    "fnv1a64": "4bd53f4bc087a94d",
+    "hash": "aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000",
+    "c_hash": "aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000"
+   },
+   {
+    "name": "dot-1x1",
+    "generator": {
+     "kind": "noise",
+     "seed": 37
+    },
+    "width": 1,
+    "height": 1,
+    "fnv1a64": "2bccc5aa8744ce13",
+    "hash": "8000000000000000000000000000000000000000000000000000000000000000",
+    "c_hash": "8000000000000000000000000000000000000000000000000000000000000000"
+   },
+   {
+    "name": "gradient-7x5",
+    "generator": {
+     "kind": "gradient"
+    },
+    "width": 7,
+    "height": 5,
+    "fnv1a64": "6db6c0f9aaeedd0d",
+    "hash": "3f7c00000000bf7cae5c0000bf7cbe7c0000bf7cbf7c0000bf7c000000000000",
+    "c_hash": "3f7c00000000bf7cae5c0000bf7cbe7c0000bf7cbf7c0000bf7c000000000000"
+   },
+   {
+    "name": "gradient-16x1",
+    "generator": {
+     "kind": "gradient"
+    },
+    "width": 16,
+    "height": 1,
+    "fnv1a64": "22eb04f7475580e5",
+    "hash": "7fff000000000000000000000000000000000000000000000000000000000000",
+    "c_hash": "7fff000000000000000000000000000000000000000000000000000000000000"
+   },
+   {
+    "name": "gradient-1x16",
+    "generator": {
+     "kind": "gradient"
+    },
+    "width": 1,
+    "height": 16,
+    "fnv1a64": "5cfad2a3ce366cf5",
+    "hash": "0000800080008000800080008000800080008000800080008000800080008000",
+    "c_hash": "0000800080008000800080008000800080008000800080008000800080008000"
+   },
+   {
+    "name": "noise-20x20",
+    "generator": {
+     "kind": "noise",
+     "seed": 38
+    },
+    "width": 20,
+    "height": 20,
+    "fnv1a64": "9cc8abeea4b20cb9",
+    "hash": "411973c9d756666c2e68a63c83e88fb9dc0f77384c43d87467f7630628fe448a",
+    "c_hash": "411973c9d756666c2e68a63c83e88fb9dc0f77384c43d87467f7634628fe448a"
+   },
+   {
+    "name": "noise-100x37",
+    "generator": {
+     "kind": "noise",
+     "seed": 39
+    },
+    "width": 100,
+    "height": 37,
+    "fnv1a64": "cadbbdfbe741d816",
+    "hash": "bfc41350b9c89b391b5d9d3554883abaaae3a5f872f800b53574feb15c421e70",
+    "c_hash": "bfc41350b9c89b391b5d9d3554883abaaae3a5f872f800b53574feb15c421e70"
+   },
+   {
+    "name": "rings-37x100",
+    "generator": {
+     "kind": "rings",
+     "cx": 12,
+     "cy": 70
+    },
+    "width": 37,
+    "height": 100,
+    "fnv1a64": "d23aa24d2d091570",
+    "hash": "005401ff1f3f38e7133f7ec820077fd05bfe55cf003700370007201ffffc3fc1",
+    "c_hash": "005401ff1f3f38e7133f7ec820077fd05bfe55cf003700370007201ffffc3fc1"
+   },
+   {
+    "name": "checker-33x17",
+    "generator": {
+     "kind": "checker",
+     "cell": 3
+    },
+    "width": 33,
+    "height": 17,
+    "fnv1a64": "4e43626303348e15",
+    "hash": "2db42db42db49249924992496db66db6da5b924992496db66db66db692499249",
+    "c_hash": "2db42db42db49249924992496db66db6da5b924992496db66db66db692499249"
+   },
+   {
+    "name": "noise-255x255",
+    "generator": {
+     "kind": "noise",
+     "seed": 40
+    },
+    "width": 255,
+    "height": 255,
+    "fnv1a64": "a1dc10d10f25d741",
+    "hash": "f4f8401fd632c1ea2af62789387b45c381f3e94e3439b81ec93c9fa8732a58e1",
+    "c_hash": "f4f8401fd632c1ea2af62789387b45c381f3e94e3439b81ec93c9fa8732a58e1"
+   },
+   {
+    "name": "rings-256x256",
+    "generator": {
+     "kind": "rings",
+     "cx": 90,
+     "cy": 160
+    },
+    "width": 256,
+    "height": 256,
+    "fnv1a64": "eda2bedc25dae32d",
+    "hash": "03031b9b1b1b6beb356726003a22feee1713a92a892a6eea3657aaa2a222fee8",
+    "c_hash": "03031b9b1b1b6beb356726003a22feee1713a92a892a6eea3657aaa2a222fee8"
+   },
+   {
+    "name": "noise-300x200",
+    "generator": {
+     "kind": "noise",
+     "seed": 41
+    },
+    "width": 300,
+    "height": 200,
+    "fnv1a64": "50730b1ac180eb9f",
+    "hash": "230dd3be86ade9214dd5973ef2006a5583772a9e3aacc21de3423b5ba9f12750",
+    "c_hash": "230dd3be86ade9214dd5973ef2006a5583772a9e3aacc21de3423b5ba9f12750"
+   },
+   {
+    "name": "gradient-333x251",
+    "generator": {
+     "kind": "gradient"
+    },
+    "width": 333,
+    "height": 251,
+    "fnv1a64": "c7b473aad8687979",
+    "hash": "007f00ff00ff01ff007f00ff00ff01ff007f00ff00ff01ff007f00ff00ff01ff",
+    "c_hash": "007f00ff00ff01ff007f00ff00ff01ff007f00ff00ff01ff007f00ff00ff01ff"
+   },
+   {
+    "name": "checker-1000x750",
+    "generator": {
+     "kind": "checker",
+     "cell": 37
+    },
+    "width": 1000,
+    "height": 750,
+    "fnv1a64": "b6b60e988197226d",
+    "hash": "1c38e3c7e3c71c38e3c71c381c38e3c71e381e78e3c71c38e1c7e1871c38e1c7",
+    "c_hash": "1c38e3c7e3c71c38e3c71c381c38e3c71e381e78e3c71c38e1c7e1871c38e1c7"
+   },
+   {
+    "name": "noise-1023x17",
+    "generator": {
+     "kind": "noise",
+     "seed": 42
+    },
+    "width": 1023,
+    "height": 17,
+    "fnv1a64": "13af6351a7cb48bb",
+    "hash": "c3d9185cd4cefc14b6149179653a1bbc3bec06e8c6ea843e1ede3e6809af8c68",
+    "c_hash": "c3d9185cd4cefc14b6149179653a1bbc3bec06e8c6ea843e1ede3e6809af8c68"
+   },
+   {
+    "name": "noise-17x1023",
+    "generator": {
+     "kind": "noise",
+     "seed": 43
+    },
+    "width": 17,
+    "height": 1023,
+    "fnv1a64": "69454258b20f3984",
+    "hash": "81cafd2748e54679283a1efaf8a35c077b8d079e7904591d04435fa6adc47f0d",
+    "c_hash": "81cafd2748e54679283a1efaf8a35c077b8d079e7904591d04435fa6adc47f0d"
+   },
+   {
+    "name": "rings-513x257",
+    "generator": {
+     "kind": "rings",
+     "cx": 200,
+     "cy": 60
+    },
+    "width": 513,
+    "height": 257,
+    "fnv1a64": "53891a816f0c8b97",
+    "hash": "11116f3eff3e41115c556262effe4888175324927ffe544455d4666efefe0080",
+    "c_hash": "11116f3eff3e41115c556262effe4888175324927ffe544455d4666efefe0080"
+   },
+   {
+    "name": "noise-640x480",
+    "generator": {
+     "kind": "noise",
+     "seed": 44
+    },
+    "width": 640,
+    "height": 480,
+    "fnv1a64": "064bf09902562339",
+    "hash": "7844f934617ce4b3c30dcc2f5e562387b24ee18d9bb6c984edcb7c04a145633d",
+    "c_hash": "7844f934617ce4b3c30dcc2f5e562387b24ee18d9bb6c984edcb7c04a145633d"
+   },
+   {
+    "name": "checker-160x120",
+    "generator": {
+     "kind": "checker",
+     "cell": 10
+    },
+    "width": 160,
+    "height": 120,
+    "fnv1a64": "b6520620f4582625",
+    "hash": "5555aaaaaaaa5555aaaa55555555aaaa5555aaaaaaaa5555aaaa55555555aaaa",
+    "c_hash": "5555aaaaaaaa5555aaaa55555555aaaa5555aaaaaaaa5555aaaa55555555aaaa"
+   },
+   {
+    "name": "noise-1200x900",
+    "generator": {
+     "kind": "noise",
+     "seed": 45
+    },
+    "width": 1200,
+    "height": 900,
+    "fnv1a64": "4e4ee4a402fd8cd9",
+    "hash": "9377c894a4116ddde80b878a3ad43c3f9548db882cb9f6782bd26392650f459f",
+    "c_hash": "9377c894a4116ddde80b878a3ad43c3f9548db882cb9f6782bd26392650f459f"
+   },
+   {
+    "name": "grey-noise-64x48",
+    "generator": {
+     "kind": "grey-noise",
+     "seed": 46
+    },
+    "width": 64,
+    "height": 48,
+    "fnv1a64": "8a791daf78875ba3",
+    "hash": "8c85554ab49cefc37930780ed877ab8349da568372e1b59a9952dc83ef4b5c82",
+    "c_hash": "8c85554ab49cefc37930780ed877ab8349da568372e1b59a9952dc83ef4b5c82"
+   },
+   {
+    "name": "grey-gradient-200x150",
+    "generator": {
+     "kind": "grey-gradient"
+    },
+    "width": 200,
+    "height": 150,
+    "fnv1a64": "afb14d265d6feb32",
+    "hash": "003f007f01ff03ff003f007f01ff03ff003f007f01ff03ff003f007f01ff03ff",
+    "c_hash": "003f007f01ff03ff003f007f01ff03ff003f007f01ff03ff003f007f01ff03ff"
+   },
+   {
+    "name": "hole-96x96",
+    "generator": {
+     "kind": "hole",
+     "seed": 47,
+     "rect": [
+      16,
+      16,
+      64,
+      48
+     ]
+    },
+    "width": 96,
+    "height": 96,
+    "fnv1a64": "a2340d7d35e3d47a",
+    "hash": "08fa4180bfe07ff11fe01fe01fe01fe05f4dcbe07c1d60945fae8b2a2ae8f460",
+    "c_hash": "08fa4180bfe07ff11fe01fe01fe01fe05f4dcbe07c1d60945fae8b2a2ae8f460"
+   },
+   {
+    "name": "hole-100x70",
+    "generator": {
+     "kind": "hole",
+     "seed": 48,
+     "rect": [
+      5,
+      10,
+      77,
+      41
+     ]
+    },
+    "width": 100,
+    "height": 70,
+    "fnv1a64": "bd68302262d15049",
+    "hash": "04c04400fffcfff87ff07ff07ff07ff0fff97ffe4060800074c37c6600f5c8fb",
+    "c_hash": "04c04400fffcfff87ff07ff07ff07ff0fff97ffe4060800074c37c6600f5c8fb"
+   },
+   {
+    "name": "noise-alpha-64x64",
+    "generator": {
+     "kind": "noise-alpha",
+     "seed": 49
+    },
+    "width": 64,
+    "height": 64,
+    "fnv1a64": "6783f23ed234a183",
+    "hash": "95318585e9626fce77c8231b815cbdb13351b04727e147dbf90442cd7478b1f5",
+    "c_hash": "95318585e9626fce77c8231b815cbdb13351b04727e147dbf90442cd7478b1f5"
+   },
+   {
+    "name": "noise-alpha-75x45",
+    "generator": {
+     "kind": "noise-alpha",
+     "seed": 50
+    },
+    "width": 75,
+    "height": 45,
+    "fnv1a64": "49b8d5c11a9abdbc",
+    "hash": "9430cfbd9ca90d8d695ed358a53d01ec9710eb8215ef6e2cff7039d4e11d6920",
+    "c_hash": "9430cfbd9ca90d8d695ed358a53d01ec9710eb8215ef6e2cff7039d4e11d6920"
+   },
+   {
+    "name": "fade-80x60",
+    "generator": {
+     "kind": "fade"
+    },
+    "width": 80,
+    "height": 60,
+    "fnv1a64": "b8c69e9aa7451b8b",
+    "hash": "007f00ff00ff01ff007f00ff00ff01ff007f00ff00ff01ff007f00ff00ff01ff",
+    "c_hash": "007f00ff00ff01ff007f00ff00ff01ff007f00ff00ff01ff007f00ff00ff01ff"
+   },
+   {
+    "name": "transparent-40x40",
+    "generator": {
+     "kind": "flat",
+     "rgba": [
+      10,
+      10,
+      10,
+      0
+     ]
+    },
+    "width": 40,
+    "height": 40,
+    "fnv1a64": "f65e4eb98b5b6f25",
+    "hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "c_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+   }
+  ]
+ },
+ "files": {
+  "entries": [
+   {
+    "file": "scene.png",
+    "mode": "RGB",
+    "width": 160,
+    "height": 120,
+    "pdq": "d51f9b0ec459807bd15686f0d4717fb727806761d11bb90ed446c8fed0b6c4a4",
+    "quality": 100,
+    "blockhash": "003f003f047f1f7f03070f471f471fc70a071f4717472fc70b0707470fc72fc7"
+   },
+   {
+    "file": "scene-q90.jpg",
+    "mode": "RGB",
+    "width": 160,
+    "height": 120,
+    "pdq": "d11f9f0ec471a073d847c670d0f177b727006ff9d11bb90ad446c0fed0b6c4a4",
+    "quality": 100,
+    "blockhash": "003f003f047f1f7f0b070f071f471fc70a071f4717472fc7030717470fc72fc7"
+   },
+   {
+    "file": "badge.png",
+    "mode": "RGBA",
+    "width": 96,
+    "height": 96,
+    "pdq": "f8724f09e0f30a58c0e3e95907c7e42d7f8614e0f80fbeb4003e8913fff84d2e",
+    "quality": 100,
+    "blockhash": "fe7ff00fe007c003f003fc03ff01ff01f001fc01ff03ff03c003e007f00ffe7f"
+   },
+   {
+    "file": "scene-grey.png",
+    "mode": "L",
+    "width": 160,
+    "height": 120,
+    "pdq": "d51f9b0ec459907bd11686f0d4717fb727806761d11bb90ad546c8fed0b6c4a4",
+    "quality": 100,
+    "blockhash": "000f003f057f1fff0207034717571fff02070f4707cf2fef000705470fcf2fff"
+   }
+  ]
+ }
+}

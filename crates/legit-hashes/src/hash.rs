@@ -5,13 +5,15 @@ use std::str::FromStr;
 
 use crate::{Algorithm, Error, Result};
 
-/// The longest hash any algorithm produces, in bytes.
-const MAX_BYTES: usize = 8;
+/// The longest hash any algorithm produces, in bytes: 256 bits.
+const MAX_BYTES: usize = 32;
 
 /// A hash: the algorithm that made it, version included, and its bits.
 ///
-/// The bits are kept in the order the algorithm produces them: the first bit is the most
-/// significant bit of the first byte. Every stored form carries the same bits in that order.
+/// A hash is 64 or 256 bits wide, as [`Algorithm::bits`] says, and is held inline, with no heap
+/// allocation. Its bits are kept in the order its algorithm defines: the first bit is the most
+/// significant bit of the first byte. Every stored form carries the same bits in that order, and
+/// the hex reads as the reference implementation of the algorithm prints it.
 ///
 /// | Form | Example | Read back with |
 /// |---|---|---|
@@ -21,8 +23,9 @@ const MAX_BYTES: usize = 8;
 /// | [`to_u64`](Self::to_u64) | `0xc3f00f3c99a5a55a` | [`from_u64`](Self::from_u64) |
 /// | [`to_i64`](Self::to_i64) | the same bits as a signed integer | [`from_i64`](Self::from_i64) |
 ///
-/// Only the string form names the algorithm. With the others, store the algorithm id beside the
-/// value, or keep one algorithm per column.
+/// A 256-bit hash has the string, hex and byte forms, 64 hex digits or 32 bytes long, and no
+/// integer form. Only the string form names the algorithm. With the others, store the algorithm id
+/// beside the value, or keep one algorithm per column.
 ///
 /// ```
 /// use legit_hashes::{Algorithm, Hash};
@@ -34,7 +37,7 @@ const MAX_BYTES: usize = 8;
 /// assert_eq!(stored.to_string(), "average-v1:0f0f0f0f0f0f0f0f");
 /// # Ok::<(), legit_hashes::Error>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Hash {
     algorithm: Algorithm,
     bytes: [u8; MAX_BYTES],
@@ -43,10 +46,19 @@ pub struct Hash {
 impl Hash {
     /// Make a 64-bit hash from bits whose most significant is the first bit produced.
     pub(crate) const fn from_bits(algorithm: Algorithm, bits: u64) -> Self {
-        Self {
-            algorithm,
-            bytes: bits.to_be_bytes(),
+        let mut bytes = [0; MAX_BYTES];
+        let be = bits.to_be_bytes();
+        let mut index = 0;
+        while index < be.len() {
+            bytes[index] = be[index];
+            index += 1;
         }
+        Self { algorithm, bytes }
+    }
+
+    /// Make a 256-bit hash from its 32 bytes, in stored order.
+    pub(crate) const fn from_wide(algorithm: Algorithm, bytes: [u8; MAX_BYTES]) -> Self {
+        Self { algorithm, bytes }
     }
 
     /// The algorithm that made the hash.
@@ -89,9 +101,12 @@ impl Hash {
         Ok(hash)
     }
 
-    /// The bytes as lower-case hex, two digits a byte, in order: 16 digits for a 64-bit hash.
+    /// The bytes as lower-case hex, two digits a byte, in order: 16 digits for a 64-bit hash and
+    /// 64 for a 256-bit one.
     ///
-    /// For an image hash, this is the hex Python ImageHash 4.3.2 prints for the same bits.
+    /// For a v1 image hash, this is the hex Python ImageHash 4.3.2 prints for the same bits; for
+    /// `pdq-v1`, the hex Meta's PDQ reference prints; for `blockhash-v1`, the hex blockhash
+    /// prints.
     #[must_use]
     pub fn to_hex(&self) -> String {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -108,7 +123,7 @@ impl Hash {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::WrongLength`] when `hex` isn't `algorithm.bits() / 4` bytes long, and
+    /// Returns [`Error::WrongLength`] when `hex` isn't `algorithm.bits() / 4` digits long, and
     /// [`Error::InvalidHex`] when it holds anything but hex digits.
     pub fn from_hex(algorithm: Algorithm, hex: &str) -> Result<Self> {
         let expected = algorithm.bits() as usize / 4;
@@ -133,15 +148,16 @@ impl Hash {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NoIntegerForm`] when the algorithm's hashes aren't 64 bits wide. Every
-    /// algorithm in this version of the crate is.
+    /// Returns [`Error::NoIntegerForm`] when the algorithm's hashes aren't 64 bits wide, as
+    /// `pdq-v1` and `blockhash-v1` hashes aren't.
     pub fn to_u64(&self) -> Result<u64> {
         if self.bits() != 64 {
             return Err(Error::NoIntegerForm {
                 algorithm: self.algorithm,
             });
         }
-        Ok(u64::from_be_bytes(self.bytes))
+        let [b0, b1, b2, b3, b4, b5, b6, b7, ..] = self.bytes;
+        Ok(u64::from_be_bytes([b0, b1, b2, b3, b4, b5, b6, b7]))
     }
 
     /// The bits as a signed integer, for a signed 64-bit column such as SQL's `BIGINT`.
@@ -225,7 +241,8 @@ impl Hash {
     /// The bits are taken in order and cut into `count` contiguous chunks; when `count` doesn't
     /// divide the width, the first `bits % count` chunks are one bit wider. Each key is its chunk's
     /// bits as an unsigned integer, first bit most significant. A 64-bit hash in 4 chunks gives
-    /// four 16-bit keys; in 5 chunks, four 13-bit keys and one 12-bit key.
+    /// four 16-bit keys; in 5 chunks, four 13-bit keys and one 12-bit key. A key holds at most 64
+    /// bits, so a 256-bit hash splits into 4 to 256 chunks.
     ///
     /// The guarantee: two hashes of the same algorithm within Hamming distance `d` have an equal
     /// key at the same position whenever `count >= d + 1`, because `d` differing bits can touch at
@@ -245,6 +262,12 @@ impl Hash {
     /// WHERE k0 = ?1 OR k1 = ?2 OR k2 = ?3 OR k3 = ?4 OR k4 = ?5;
     /// ```
     ///
+    /// For a 256-bit hash, `d + 1` keys of `256 / (d + 1)` bits each: 16 keys of 16 bits find
+    /// every match within 15 bits. A key narrower than about 16 bits matches a large share of any
+    /// table, so the lookup reads many candidates; Meta's suggested starting threshold for PDQ, 31
+    /// bits, needs 32 keys of 8 bits, which suits a small table or an index built for Hamming
+    /// search better than this scheme.
+    ///
     /// ```
     /// use legit_hashes::{Algorithm, Hash};
     ///
@@ -255,15 +278,20 @@ impl Hash {
     /// let near = Hash::from_hex(Algorithm::AverageV1, "0123456789abcdee")?;
     /// let same = hash.chunks(3)?.iter().zip(near.chunks(3)?).filter(|(a, b)| **a == *b).count();
     /// assert!(same >= 1);
+    ///
+    /// // A 256-bit hash in 16 keys of 16 bits...
+    /// let wide = Hash::from_hex(Algorithm::PdqV1, &"0123456789abcdef".repeat(4))?;
+    /// assert_eq!(wide.chunks(16)?[..4], [0x0123, 0x4567, 0x89ab, 0xcdef]);
     /// # Ok::<(), legit_hashes::Error>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// Returns [`Error::ChunkCount`] unless `1 <= count <= bits`.
+    /// Returns [`Error::ChunkCount`] unless `count` is from 1 to `bits` and leaves no chunk wider
+    /// than 64 bits: from 1 for a 64-bit hash, from 4 for a 256-bit one.
     pub fn chunks(&self, count: u32) -> Result<Vec<u64>> {
         let bits = self.bits();
-        if count == 0 || count > bits {
+        if count < bits.div_ceil(64) || count > bits {
             return Err(Error::ChunkCount { count, bits });
         }
         let mut keys = Vec::with_capacity(count as usize);
@@ -285,6 +313,16 @@ impl Hash {
 
     fn byte_len(&self) -> usize {
         self.bits() as usize / 8
+    }
+}
+
+impl fmt::Debug for Hash {
+    /// Write the algorithm and the hash's own bytes, 8 or 32 of them.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hash")
+            .field("algorithm", &self.algorithm)
+            .field("bytes", &self.as_bytes())
+            .finish()
     }
 }
 
