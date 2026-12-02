@@ -158,7 +158,9 @@ feature hash here, not a security measure.
   four times the bits to tell images apart, and a quality score to discard featureless images by.
 - `blockhash-v1` is the only one that sees transparency, and the only 256-bit hash with no floating
   point. It doesn't blur or transform the image: each bit compares the brightness of one block.
-- None of them survives mirroring, rotation or a large crop. PDQ's reference can hash the eight
+- None of them is built to survive mirroring, rotation or a crop. A crop or turn of even a few
+  percent moves every hash to about the edge of a useful threshold, so some such copies still match
+  and many don't; [Limits](#limits) has the measured distances. PDQ's reference can hash the eight
   rotations and mirrors of an image at once; this crate doesn't yet.
 
 ### SimHash or MinHash?
@@ -257,9 +259,9 @@ more candidates.
 A 256-bit hash has no integer form: store its 32 bytes (`as_bytes`) or its hex. Its keys can be
 4 to 256 a hash, each at most 64 bits. Within 15 bits, 16 keys of 16 bits work as above. Larger
 distances need more, narrower keys, and a key under about 16 bits matches a large share of any
-table: at Meta's suggested PDQ threshold of 31 bits, 32 keys of 8 bits each match about 1 row in
-256. That suits a table of thousands of hashes; for millions, use an index built for Hamming
-search.
+table: at Meta's suggested PDQ threshold of 31 bits, each of 32 keys of 8 bits matches about 1 row
+in 256, so a lookup reads about one row in seven of any table. That suits a table of thousands of
+hashes; for millions, use an index built for Hamming search.
 
 ### Band keys for MinHash
 
@@ -308,6 +310,15 @@ or take about 8, where 64-bit hashes sit around 32. For PDQ, Meta suggests start
 of 31 or less, and discarding hashes whose quality is 49 or less, which are mostly noise; both are
 starting points from their own data, not guarantees. blockhash publishes no threshold.
 
+A threshold from someone else's data may not fit yours. In one real collection, a person judged 82
+pairs of stored images without seeing their distances. Of the 47 pairs judged to be the same
+picture, or an edited copy of it, held as separate copies (re-encoded, re-saved at another size,
+sometimes framed slightly differently), a `pdq-v1` distance of 31 found about half, 64 found 41 and
+80 found 45. Nothing judged different was closer than 84, though three pairs judged very similar
+but not the same sat between 50 and 64. The pairs were picked from candidates an older 64-bit hash
+had placed close together, so they are a small and selected sample: measure on your own data
+before choosing a threshold.
+
 ## Limits
 
 - **Decoding.** The `image` feature decodes at most 16,384 pixels a side **and** at most 256 MiB
@@ -320,8 +331,15 @@ starting points from their own data, not guarantees. blockhash publishes no thre
   ignores alpha: a transparent pixel counts as its stored colour, often black. `blockhash-v1`
   counts a fully transparent pixel as white and ignores partial transparency. Apply the
   orientation or composite the image first if that matters.
-- **Geometry.** None of the image hashes survives mirroring, large crops, added borders or
-  rotation by more than about a degree. That is the nature of a global hash.
+- **Geometry.** None of the image hashes is built to survive mirroring, crops, added borders or
+  rotation: distances grow quickly with each. Measured on 335 photographs, a 5% crop moved the
+  middle copy 6 bits under `average-v1`, 11 under `difference-v1`, 10 under `perceptual-v1`, 82
+  under `pdq-v1` and 42 under `blockhash-v1`, and one copy in twenty at least 14, 18, 18, 112 and
+  78; a 3° turn moved the middle copy 4, 8, 10, 56 and 32. A mirrored copy sits where an unrelated
+  picture does under `perceptual-v1` and `pdq-v1` (32 of 64 bits and 128 of 256 in the middle), and
+  far away under `blockhash-v1`; `average-v1` and `difference-v1` put the middle mirrored copy 16
+  and 27 bits away, and a nearly symmetric picture can land within a few bits of its own mirror.
+  That is the nature of a global hash.
 - **No dihedral PDQ.** Meta's reference can hash the eight rotations and mirrors of an image in one
   pass, from one DCT. This version computes only the hash of the image as given.
 - **PDQ on flat or symmetric images.** PDQ's coefficients are `f32` sums. Where symmetry makes a
@@ -335,10 +353,15 @@ starting points from their own data, not guarantees. blockhash publishes no thre
   enabled, rounds differently and gives different bits on some images: 5 of the 48 reference
   images here. This crate follows the x86-64 build without FMA, on every platform, i586 and other
   targets without IEEE-754 floating point included. Away from x86-64 and aarch64 it computes in
-  integers, which takes about five times as long.
+  integers, which is much slower: measured as a 32-bit x86 build, 16 times at 1.5 megapixels and
+  43 times on thumbnails, an upper bound for the arithmetic alone.
 - **Large images and PDQ.** The reference blurs the full image, so the crate does too, with two
   `f32` copies of it, 8 bytes a pixel. Meta's paper suggests resizing large images to about
-  512×512 first for speed; if you do, the hash depends on your resizer.
+  512×512 first for speed; if you do, the hash depends on your resizer. Measured on photographs, a
+  copy shrunk to 512 pixels sat a median of 10 bits of `pdq-v1` from its full-size original (up to
+  34 to 36, depending on the filter), while resized copies of one file that were each reduced to
+  500 pixels sat a median of 0 to 2 bits apart: reduce everything you will compare to one size, or
+  nothing.
 - **Greyscale files and PDQ.** Meta's file hasher takes a greyscale file's levels as luma.
   `Algorithm::hash_encoded` and `decode_rgba_v1` make each level an RGB grey, whose PDQ luma lands
   a rounding step away for 35 of the 256 levels, which can move a bit. Hash a greyscale file with
@@ -515,6 +538,13 @@ keys, and tests check that the two never compare, merge or parse as each other.
 ```sh
 cargo test -p legit-hashes
 ```
+
+## Changes in 0.2.1
+
+Documentation only. No definition, function or output changed. The README gives the measured
+effect of small crops, turns and mirroring on each hash, in place of a flat statement that none
+survives them, states the measured cost of the integer PDQ path and of 8-bit chunk keys, and adds a
+measurement of `pdq-v1` distances between real duplicate images.
 
 ## Changes in 0.2
 

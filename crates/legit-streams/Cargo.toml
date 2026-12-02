@@ -1,0 +1,37 @@
+[package]
+name = "legit-streams"
+description = "A Redis Streams work contract for task and result envelopes, with a worker loop that leases, reclaims and replies, a producer and a result reader"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/legit-streams"
+keywords = ["redis", "streams", "queue", "worker"]
+categories = ["concurrency", "network-programming"]
+# The tests are grouped into one binary.
+autotests = false
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+# Needs Redis 6.2 or newer on the server (`XAUTOCLAIM`); the lease renewal and release are `EVAL`
+# scripts that call `XPENDING` and `XCLAIM`. See the README's requirements.
+
+[dependencies]
+# `RedisStreams`, the implementation of `Streams` on a real server. Blocking connections only. No
+# type of it appears in this crate's public API.
+redis.workspace = true
+# The worker's log lines: claims, lost leases, failed flushes. Never a payload.
+tracing.workspace = true
+# Task ids in the `{app}_{ULID}` form the contract uses.
+ulid.workspace = true
+
+[dev-dependencies]
+# Reads the conformance fixtures in `tests/fixtures/`.
+serde_json.workspace = true
+
+[lints]
+workspace = true

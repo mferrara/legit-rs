@@ -12,6 +12,10 @@ repository = "https://github.com/mferrara/legit-rs"
 [workspace.dependencies]
 # Default features off: a crate turns on the formats it decodes.
 image = { version = "0.25", default-features = false }
+# The Redis client behind `legit-streams`' `RedisStreams`. Default features off: the crate sends
+# raw stream commands over a blocking connection and parses the replies itself, so it needs none
+# of the typed command sets, async runtimes, TLS stacks or cluster support.
+redis = { version = "1.8", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # SHA-1 as the MinHash feature hash, as datasketch uses it. Default features off: no `alloc` or
@@ -19,6 +23,12 @@ serde_json = "1"
 sha1 = { version = "0.11", default-features = false }
 # Default features off: only `sip::SipHasher24` is used, which needs no `std`.
 siphasher = { version = "1", default-features = false }
+# Log lines from libraries that run unattended, such as `legit-streams`' worker loop. Default
+# features off: the logging macros alone, without `#[instrument]`.
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+# Unique, time-ordered identifiers: `legit-streams` generates task ids as `{app}_{ULID}`. Its
+# default `std` feature brings the random source.
+ulid = "1.2"
 
 # The same lints the framework builds with.
 [workspace.lints.clippy]

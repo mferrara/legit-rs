@@ -1,0 +1,355 @@
+{
+  "about": "v1 task envelopes. `build` is the typed input to `Task::builder`; `fields` is the exact field list, in order, that this crate's builder writes for it (a reader takes the fields as a map); `pins` says what each case pins down.",
+  "cases": [
+    {
+      "name": "text-embedding-minimal",
+      "pins": [
+        "`text_data` inline, unencoded",
+        "the seven base fields in order, `task_name` defaulting to `default` and `model_name` to an empty string, `v` = `1`",
+        "with no `reply_to` set, the field is absent, not empty",
+        "`embed_role` and `prefix` only when asked for"
+      ],
+      "build": {
+        "source": "app",
+        "model_type": "post",
+        "model_id": "42",
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P0W",
+        "extra": [
+          [
+            "text_data",
+            "The quick brown fox"
+          ]
+        ]
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0W"
+        ],
+        [
+          "model_type",
+          "post"
+        ],
+        [
+          "model_id",
+          "42"
+        ],
+        [
+          "task_name",
+          "default"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "source",
+          "app"
+        ],
+        [
+          "v",
+          "1"
+        ],
+        [
+          "text_data",
+          "The quick brown fox"
+        ]
+      ]
+    },
+    {
+      "name": "text-embedding-with-options",
+      "pins": [
+        "base fields, then `reply_to`, then the optional settings, then the payload, in the order they were added",
+        "`reply_to` names the application's own result stream",
+        "`embed_role` is `query` or `passage`, lowercase; `prefix` is kept even when empty"
+      ],
+      "build": {
+        "source": "app",
+        "model_type": "post",
+        "model_id": "42",
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P0X",
+        "task_name": "embed_post",
+        "model_name": "example/text-model",
+        "reply_to": "results:app:text",
+        "extra": [
+          [
+            "embed_role",
+            "query"
+          ],
+          [
+            "prefix",
+            ""
+          ],
+          [
+            "text_data",
+            "Where is the station?"
+          ]
+        ]
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0X"
+        ],
+        [
+          "model_type",
+          "post"
+        ],
+        [
+          "model_id",
+          "42"
+        ],
+        [
+          "task_name",
+          "embed_post"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "source",
+          "app"
+        ],
+        [
+          "v",
+          "1"
+        ],
+        [
+          "reply_to",
+          "results:app:text"
+        ],
+        [
+          "embed_role",
+          "query"
+        ],
+        [
+          "prefix",
+          ""
+        ],
+        [
+          "text_data",
+          "Where is the station?"
+        ]
+      ]
+    },
+    {
+      "name": "text-embedding-documented-optional-fields",
+      "pins": [
+        "`dimensions`, `embedder_key` and `metadata` are optional and echoed",
+        "their place here, after the other settings and before the payload, is the order they were added in",
+        "base fields and `reply_to`"
+      ],
+      "build": {
+        "source": "app",
+        "model_type": "post",
+        "model_id": "42",
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P0Y",
+        "model_name": "example/text-model",
+        "reply_to": "results:app:text",
+        "extra": [
+          [
+            "embed_role",
+            "passage"
+          ],
+          [
+            "dimensions",
+            "256"
+          ],
+          [
+            "embedder_key",
+            "posts-v2"
+          ],
+          [
+            "metadata",
+            "{\"tenant\":7}"
+          ],
+          [
+            "text_data",
+            "A stored passage."
+          ]
+        ]
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0Y"
+        ],
+        [
+          "model_type",
+          "post"
+        ],
+        [
+          "model_id",
+          "42"
+        ],
+        [
+          "task_name",
+          "default"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "source",
+          "app"
+        ],
+        [
+          "v",
+          "1"
+        ],
+        [
+          "reply_to",
+          "results:app:text"
+        ],
+        [
+          "embed_role",
+          "passage"
+        ],
+        [
+          "dimensions",
+          "256"
+        ],
+        [
+          "embedder_key",
+          "posts-v2"
+        ],
+        [
+          "metadata",
+          "{\"tenant\":7}"
+        ],
+        [
+          "text_data",
+          "A stored passage."
+        ]
+      ]
+    },
+    {
+      "name": "image-embedding",
+      "pins": [
+        "`image_data` is the image's bytes base64-encoded",
+        "`reply_to` = `results:{app}:image`"
+      ],
+      "build": {
+        "source": "app",
+        "model_type": "photo",
+        "model_id": "9001",
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P0Z",
+        "reply_to": "results:app:image",
+        "extra": [
+          [
+            "image_data",
+            "iVBORw0KGgo="
+          ]
+        ]
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0Z"
+        ],
+        [
+          "model_type",
+          "photo"
+        ],
+        [
+          "model_id",
+          "9001"
+        ],
+        [
+          "task_name",
+          "default"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "source",
+          "app"
+        ],
+        [
+          "v",
+          "1"
+        ],
+        [
+          "reply_to",
+          "results:app:image"
+        ],
+        [
+          "image_data",
+          "iVBORw0KGgo="
+        ]
+      ]
+    },
+    {
+      "name": "asr-payload-by-reference",
+      "pins": [
+        "the payload is `audio_url` and `options`, passed through as given",
+        "`audio_url` is a URL the worker fetches, which may carry a credential, so no log shows it; `options` is a JSON string",
+        "`reply_to` = `results:{app}:asr`"
+      ],
+      "build": {
+        "source": "app",
+        "model_type": "recording",
+        "model_id": "7",
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P10",
+        "task_name": "transcribe",
+        "reply_to": "results:app:asr",
+        "extra": [
+          [
+            "audio_url",
+            "https://files.example.com/audio/7.m4a?signature=abc123"
+          ],
+          [
+            "options",
+            "{\"diarize\":true,\"language\":null,\"num_speakers\":null}"
+          ]
+        ]
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "model_type",
+          "recording"
+        ],
+        [
+          "model_id",
+          "7"
+        ],
+        [
+          "task_name",
+          "transcribe"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "source",
+          "app"
+        ],
+        [
+          "v",
+          "1"
+        ],
+        [
+          "reply_to",
+          "results:app:asr"
+        ],
+        [
+          "audio_url",
+          "https://files.example.com/audio/7.m4a?signature=abc123"
+        ],
+        [
+          "options",
+          "{\"diarize\":true,\"language\":null,\"num_speakers\":null}"
+        ]
+      ]
+    }
+  ]
+}
