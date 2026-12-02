@@ -66,7 +66,7 @@ echo '{"id": "cat", "path": "cat.jpg", "options": {"format": 1, "definitions": [
 ```
 
 ```json
-{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.0","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
+{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.1","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
 ```
 
 Store each `value` as it is: it names its definition and parses back with `legit-hashes`. (Long
@@ -191,7 +191,7 @@ Each entry of `hashes` is one of:
 A complete error line:
 
 ```json
-{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.0","hashes":"0.2.1","decoder":"image 0.25.10"}}
+{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.1","hashes":"0.2.1","decoder":"image 0.25.10"}}
 ```
 
 ### Damaged files
@@ -326,7 +326,7 @@ go on.
 ```json
 {
   "format": 1,
-  "runner": {"name": "legit-hasher", "version": "0.1.0", "hashes": "0.2.1", "decoder": "image 0.25.10"},
+  "runner": {"name": "legit-hasher", "version": "0.1.1", "hashes": "0.2.1", "decoder": "image 0.25.10"},
   "definitions": [
     {"id": "pdq-v1", "input": "rgba", "bits": 256, "returns": ["value", "quality", "chunk_keys"], "parameters": ["chunk_keys"]},
     {"id": "minhash-v1", "input": "text", "values": 128, "returns": ["value", "empty", "band_keys"], "parameters": ["shingle", "tokens", "band_keys"]}
@@ -561,7 +561,7 @@ The result is a flat map: `task_id` `app_1`, `status` `success`, the echoed `mod
 `model_id`, `task_name` and `model_name`, `worker_id`, `processing_ms`, and `result`:
 
 ```json
-{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.0","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
+{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.1","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
 ```
 
 `legit-streams`' `producer` example sends tasks of this kind from Rust too.
@@ -905,6 +905,53 @@ count the URLs fetched; `connections_opened` the connections opened to fetch the
 `connections_reused` the requests written to a connection an earlier fetch had opened, and
 `connect_retries` the requests tried again after a failure at the connect level.
 
+### Stats file
+
+`--stats-file PATH` writes what the worker has done to `PATH` as one JSON document: once when the
+worker has started, at every heartbeat, and once after the workers have stopped. The heartbeat
+line is for people reading the log; the file is the place for a collector beside the worker to
+read, such as a metrics agent or a status page, without parsing the log. Without the flag nothing
+is written.
+
+```json
+{"format":1,"program":"legit-hasher","version":"0.1.1","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":1203,"pending":64}}
+```
+
+Every count is since the worker started.
+
+| Field | What it is |
+|---|---|
+| `format` | The document's version, `1`. A change that isn't only a new field raises it. |
+| `program`, `version` | `legit-hasher` and its release. |
+| `state` | `running`, or `stopped` in the last document. |
+| `at`, `started_at` | When the document was written and when the worker started, in Unix seconds. |
+| `interval_s` | The seconds the rates and times cover: the time since the previous document. `null` in the first. |
+| `jobs` | Bulk tasks run at once, `--jobs`. |
+| `in_flight` | Bulk tasks running now. |
+| `bulk`, `fast` | Each lane's tasks; `fast` is `null` when the worker serves no fast lane (`--no-fast`). |
+| `….answered`, `….failed` | Tasks answered, and of those the ones that failed, as the heartbeat's `done` and `failed`, `fast_done` and `fast_failed`. A failed task is an answered one too: `failed` is part of `answered`, not beside it. |
+| `….rate_per_s` | Tasks answered in the interval over its length. |
+| `….median_ms`, `….p95_ms` | The median and 95th percentile of the time the worker spent on each task answered in the interval, as its result's `processing_ms` reports it in whole milliseconds, read here to the microsecond. Both are accurate to within 10%: they come from fixed buckets, none wider than 10% of its lower bound, from 0.01 ms to 10 minutes. `null` when no task was answered in the interval. |
+| `fetch` | The heartbeat's `fetched`, `fetched_bytes`, `connections_opened`, `connections_reused` and `connect_retries`. |
+| `definitions` | For each definition, how many values it has computed without an error, both lanes together. A definition no task has asked for is absent; one asked for that has only failed, or only in tasks that failed before hashing, such as on a fetch or a decode, is `0`. |
+| `backlog` | The bulk task stream's group, as `XINFO GROUPS` reports it: `waiting`, the tasks not yet delivered to any worker, and `pending`, those delivered and not yet answered, by every worker of the group. Read once a document, on a connection of its own and never one a task uses, for at most 2 s; `null` when it couldn't be read, and `waiting` alone is `null` when the server doesn't report it (before Redis 7.0, or after tasks were deleted unread). |
+
+`rate_per_s`, `median_ms` and `p95_ms` are `null` in the first document. The file never holds a
+stream, group, consumer, key prefix, host or application name, a URL or an address, an error's
+text, a hash, a `model_type` or an allowlist entry: numbers only, apart from `program`, `version`,
+`state` and the definitions' ids. Reading the backlog needs `xinfo` on the task stream for the
+worker's Redis user.
+
+Each write is whole: the document goes to `PATH` with `.tmp` added, in the same directory, and is
+renamed over `PATH`, so a reader never sees half of one. The file has mode 0644. A write that
+fails, and a backlog that can't be read, is logged at warning level when it's the first failure
+since a success or its kind differs from the last one's, and never stops or slows the worker; the
+next heartbeat tries again. A failed write leaves the file as it was, and the next document
+written covers the interval since the one in the file, its rates and times included; until a first
+document is written, the next is a first document. A `PATH` whose directory doesn't exist stops `serve` at the start with
+exit status `2`, as a mistaken flag does; under systemd, `RuntimeDirectory=legit-hasher` and
+`--stats-file /run/legit-hasher/stats.json` give it one.
+
 The consumer name is `--consumer` (by default `legit-hasher-` and the host name) and the process
 id, and `-fast` before the id on the fast lane, so a restarted worker is a new consumer. Give the
 Redis URL in `LEGIT_HASHER_REDIS_URL` rather than `--redis` when it holds a password, so it isn't
@@ -1046,11 +1093,26 @@ address, a final connect failure counts its connects, addresses and attempts and
 and a failed connect is tried once more on a new resolution checked again, but never after a byte
 of a reply, for a status or past the deadline. A stop lets a fetch already begun finish within the
 grace and answers its task, releases at once a task that reaches the worker after the stop, and
-releases a task that outlasts the grace. For `https`, reuse rests on `ureq`'s pool, which keys a
+releases a task that outlasts the grace. The stats file is read as a collector would: the first
+document's nulls, a median and 95th percentile within 10% of the `processing_ms` of tasks that
+waited known, spread times for their images, failures counted as answered too, each definition's
+values with one failing on one task, the backlog of tasks added, delivered and acknowledged on the
+double and `null` when it can't be read, no temporary file left behind even when a write fails,
+a failed write leaving the next document a first one or measured from the last one written, a
+reader looping on the file while it's rewritten 1,000 times never reading part of a document, and
+none of the names, addresses, error texts, hashes or model types a worker given distinctive ones
+handled in the file. For `https`, reuse rests on `ureq`'s pool, which keys a
 connection by scheme, host, port and user, and takes back only one whose response was read to its
 end. No test reaches another machine.
 
 ## Changes
+
+### 0.1.1
+
+`serve --stats-file PATH`: a JSON document of what the worker has done, rewritten whole at every
+heartbeat, for a collector to read; see [Stats file](#stats-file). Built on `legit-streams` 0.1.1,
+for its `Streams::group_backlog`. Nothing else changes: no task or result field, error code,
+default, existing flag or hash value.
 
 ### 0.1.0
 

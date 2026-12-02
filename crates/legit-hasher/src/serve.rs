@@ -50,9 +50,10 @@
 
 mod connect;
 mod fetch;
+mod stats;
 mod task;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -70,6 +71,7 @@ pub use fetch::{
     DEFAULT_CONNECT_RETRIES, DEFAULT_CONNECT_TIMEOUT, DEFAULT_FETCH_TIMEOUT, DEFAULT_IDLE_CONNECTIONS,
     DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_REDIRECTS, DEFAULT_USER_AGENT, FetchError, FetchPolicy, Fetched, Fetcher, redact,
 };
+pub use stats::{BACKLOG_TIMEOUT, Meter, STATS_FORMAT, Sample, StatsFile, StatsState, Times, stats_document};
 
 /// The kind of task served, `hash`, which names the streams, the group and the fast lane's reply
 /// keys, as the contract names them after a kind.
@@ -195,6 +197,11 @@ pub(crate) struct Counters {
     fast_failed: AtomicU64,
     fetched: AtomicU64,
     fetched_bytes: AtomicU64,
+    /// How long each answered task took, per lane, since the stats file's last write.
+    bulk_times: stats::Histogram,
+    fast_times: stats::Histogram,
+    /// What each definition has computed, both lanes together.
+    definitions: stats::DefinitionCounts,
 }
 
 /// A snapshot of a [`Server`]'s counts, as its heartbeat line reports them.
@@ -231,9 +238,7 @@ pub struct Stats {
 pub struct Server {
     bulk: Running,
     fast: Option<Running>,
-    counters: Arc<Counters>,
-    shared: Arc<task::Shared>,
-    started: Instant,
+    meter: Meter,
     /// Closes the fetcher's idle connections once the idle timeout passes with no fetch.
     sweeper: Sweeper,
 }
@@ -314,6 +319,7 @@ impl Server {
             fetcher: Fetcher::new(fetch),
             counters: Arc::clone(&counters),
         });
+        let jobs = config.worker.concurrency as u64;
         let fast = match config.fast {
             Some(fast_config) => {
                 let handler = task::Handler::new(Arc::clone(&shared), task::Lane::Fast);
@@ -357,12 +363,18 @@ impl Server {
             }
         };
         tracing::info!(kind = KIND, fast = fast.is_some(), "Hashing worker started");
-        Ok(Self {
-            bulk,
-            fast,
+        let meter = Meter {
             counters,
             shared,
             started: Instant::now(),
+            started_at: stats::now_unix_seconds(),
+            jobs,
+            fast: fast.is_some(),
+        };
+        Ok(Self {
+            bulk,
+            fast,
+            meter,
             sweeper,
         })
     }
@@ -370,22 +382,29 @@ impl Server {
     /// What the server has done so far.
     #[must_use]
     pub fn stats(&self) -> Stats {
-        let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
-        let counters = &self.counters;
-        let (connections_opened, connections_reused, connect_retries) = self.shared.fetcher.connection_counts();
-        Stats {
-            in_flight: load(&counters.in_flight),
-            done: load(&counters.done),
-            failed: load(&counters.failed),
-            fast_done: load(&counters.fast_done),
-            fast_failed: load(&counters.fast_failed),
-            fetched: load(&counters.fetched),
-            fetched_bytes: load(&counters.fetched_bytes),
-            connections_opened,
-            connections_reused,
-            connect_retries,
-            uptime_s: self.started.elapsed().as_secs(),
-        }
+        self.meter.stats()
+    }
+
+    /// A handle on the server's counts for the stats file: [`Meter::sample`] gives what
+    /// [`stats_document`] reports, and the handle can still be read after [`Server::join`], for
+    /// the last document.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use legit_hasher::serve::{ServeConfig, Server};
+    /// use legit_streams::{MemoryStreams, Streams};
+    ///
+    /// let streams: Arc<dyn Streams> = Arc::new(MemoryStreams::new());
+    /// let server = Server::start(ServeConfig::new("hasher-1", 7), streams, None)?;
+    /// let meter = server.meter();
+    /// server.stop();
+    /// server.join()?;
+    /// assert_eq!(meter.sample().stats.done, 0);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn meter(&self) -> Meter {
+        self.meter.clone()
     }
 
     /// Ask both workers to stop: they take no new task, and the fast worker answers what it has

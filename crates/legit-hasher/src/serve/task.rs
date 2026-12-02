@@ -50,6 +50,8 @@ impl legit_streams::Handler for Handler {
             counters.in_flight.fetch_add(1, Ordering::Relaxed);
         }
         let answer = self.answer(task, context);
+        // The time the result's `processing_ms` reports, to the nanosecond...
+        let elapsed = context.elapsed();
         if let Err(failure) = &answer
             && !failure.is_abandon()
         {
@@ -60,13 +62,15 @@ impl legit_streams::Handler for Handler {
                 "A task was answered with an error"
             );
         }
-        let (done, failed) = match self.lane {
+        let (done, failed, times) = match self.lane {
             Lane::Bulk => {
                 counters.in_flight.fetch_sub(1, Ordering::Relaxed);
-                (&counters.done, &counters.failed)
+                (&counters.done, &counters.failed, &counters.bulk_times)
             }
-            Lane::Fast => (&counters.fast_done, &counters.fast_failed),
+            Lane::Fast => (&counters.fast_done, &counters.fast_failed, &counters.fast_times),
         };
+        // Every task counted as answered is timed, failures included...
+        times.record(elapsed);
         match &answer {
             Ok(Answer { failed: true, .. }) | Err(_) => {
                 done.fetch_add(1, Ordering::Relaxed);
@@ -180,7 +184,11 @@ impl Handler {
             },
         };
         let options = match options {
-            Ok(options) => options,
+            Ok(options) => {
+                // Asked for, whether or not the fetch, the decode or the definition then fails...
+                self.shared.counters.definitions.ask(&options);
+                options
+            }
             Err(message) => {
                 return Err(request_failure(
                     &Outcome::error(Some(id), RequestError::InvalidOptions, message),
@@ -201,6 +209,7 @@ impl Handler {
         };
         let request = Request { id, source, options };
         let mut outcome = hash(&request, self.shared.settings);
+        self.shared.counters.definitions.count(&outcome);
         if let (Some(read_us), Some(timings)) = (read_us, outcome.timings.as_mut()) {
             timings.read_us = Some(read_us);
             timings.total_us = timings.total_us.saturating_add(read_us);

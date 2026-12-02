@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::clock::{Clock, Signal};
-use crate::entry::{AutoClaim, Entry, EntryId, LostLease, Pending, RawFields, Renewal};
+use crate::entry::{AutoClaim, Entry, EntryId, GroupBacklog, LostLease, Pending, RawFields, Renewal};
 use crate::error::{Error, Result};
 use crate::streams::{Streams, expire_seconds};
 
@@ -536,6 +536,16 @@ impl Streams for MemoryStreams {
     fn del(&self, keys: &[&str]) -> Result<u64> {
         let mut streams = self.lock();
         Ok(keys.iter().filter(|key| streams.remove(**key).is_some()).count() as u64)
+    }
+
+    /// Exact, where a server may not be: the lag is always known, as the number of entries after
+    /// the group's last-delivered id. Redis 7 and newer give the same count until entries the group
+    /// hasn't read are deleted, and then answer nil.
+    fn group_backlog(&self, stream: &str, group: &str) -> Result<Option<GroupBacklog>> {
+        let mut streams = self.lock();
+        let (entries, group) = group_mut(&mut streams, stream, group)?;
+        let lag = entries.range(next_after(group.last_delivered)..).count() as u64;
+        Ok(Some(GroupBacklog::new(group.pending.len() as u64, Some(lag))))
     }
 }
 
