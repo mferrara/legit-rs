@@ -1,5 +1,5 @@
-//! An application that sends tasks of a made-up kind, `hash`, to `hash_tasks`, naming its own
-//! result stream `results:app:hash`, and reads their results from it.
+//! An application that sends tasks of a made-up kind, `length`, to `length_tasks`, naming its own
+//! result stream `results:app:length`, and reads their results from it.
 //!
 //! `cargo run --example producer` runs it on the in-memory double, with no server, and a stand-in
 //! worker in the same process answers.
@@ -29,7 +29,12 @@ fn main() -> legit_streams::Result<()> {
         None => {
             let config = WorkerConfig {
                 read_block: Duration::from_millis(100),
-                ..WorkerConfig::new("hash_tasks", "hash_workers", "hash-worker-stand-in_1", "hash_results")
+                ..WorkerConfig::new(
+                    "length_tasks",
+                    "length_workers",
+                    "length-worker-stand-in_1",
+                    "length_results",
+                )
             };
             let worker = Worker::new(config, Arc::clone(&streams), |task: &Task, _: &_| {
                 // The kind's required payload: without it the task is `invalid_task`...
@@ -43,14 +48,14 @@ fn main() -> legit_streams::Result<()> {
     };
 
     // Create the result stream's group first, so results that come before the first read wait...
-    let reader = ResultReader::new(Arc::clone(&streams), "results:app:hash", "app", "app-example");
+    let reader = ResultReader::new(Arc::clone(&streams), "results:app:length", "app", "app-example");
     reader.create_group()?;
 
-    let producer = Producer::new(Arc::clone(&streams), "hash_tasks");
+    let producer = Producer::new(Arc::clone(&streams), "length_tasks");
     let mut sent = Vec::new();
     for text in ["first", "second", "third"] {
         let task = Task::builder("app", "post", "42")
-            .reply_to(legit_streams::reply_to("app", "hash"))
+            .reply_to(legit_streams::reply_to("app", "length"))
             .field("text_data", text)
             .build()?;
         match producer.send(&task) {

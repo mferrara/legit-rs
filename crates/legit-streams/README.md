@@ -21,7 +21,8 @@ server-side scripts that call `xpending` and `xclaim`), and `xadd` on the result
 worker also needs `expire` on the reply keys; a fast caller needs `xadd` on the fast task stream
 and `xread`, `xdel` and `del`. A producer needs `xadd` and `xlen` on its task stream; a result
 reader needs `xreadgroup`, `xack`, `xdel`, `xgroup`, `xautoclaim` and `xpending` on its result
-stream.
+stream. `xinfo` on the task stream is needed only by a caller of `Streams::group_backlog`: no
+worker, producer or reader of this crate calls it by itself.
 
 ## Installation
 
@@ -32,15 +33,15 @@ legit-streams = "0.1"
 
 ## A first run
 
-One Redis, one worker and one producer, for a made-up kind of task, `hash`, whose worker answers
-each task with a hash of its text. In a first terminal, start a throwaway Redis:
+One Redis, one worker and one producer, for a made-up kind of task, `length`, whose worker answers
+each task with the length of its text. In a first terminal, start a throwaway Redis:
 
 ```sh
 docker run --rm -p 6379:6379 redis:8
 ```
 
 In a second, from a checkout of this crate, start the worker. It creates its consumer group,
-serves `hash_tasks` for a minute, then stops cleanly:
+serves `length_tasks` for a minute, then stops cleanly:
 
 ```sh
 REDIS_URL=redis://127.0.0.1:6379 cargo run --example worker
@@ -80,6 +81,9 @@ sending nothing, when the added field takes it over the bounds below.
 | An application's result stream | `results:{app}:{kind}` | `results:app:hash` |
 | A fast task's reply key | `results:{app}:{kind}:rpc:{task_id}` | `results:app:hash:rpc:app_01JDV3XK6T9Q4M8R2B7C5N1P0W` |
 | Tasks an operator has set aside | `dead:{stream}` | `dead:hash_tasks` |
+
+[`legit-hasher`](https://crates.io/crates/legit-hasher) is a worker of this contract and serves the
+kind `hash`.
 
 A kind never uses a task stream name that begins with `results:` or `dead:`: this crate's
 workers, fast workers, producers and fast callers refuse one with `Error::InvalidConfig`.
@@ -315,12 +319,12 @@ field names, never their values; a handler should keep to the same rule.
 ```rust,no_run
 use legit_streams::{Context, Failure, RedisStreams, Reply, Task, Worker, WorkerConfig};
 
-fn hash(task: &Task, context: &Context) -> Result<Reply, Failure> {
+fn length(task: &Task, context: &Context) -> Result<Reply, Failure> {
     // The kind's required payload; without it the task is `invalid_task`...
     let text = task.get("text_data").ok_or_else(|| Failure::new("invalid_task", "no `text_data`"))?;
-    if !task.model_name().is_empty() && task.model_name() != "example/fnv-1a" {
+    if !task.model_name().is_empty() && task.model_name() != "example/length" {
         return Err(Failure::new("unsupported_model", format!("no model `{}`", task.model_name()))
-            .field("supported_models", "[\"example/fnv-1a\"]"));
+            .field("supported_models", "[\"example/length\"]"));
     }
     context.checkpoint()?;
     Ok(Reply::new().field("result", text.len().to_string()))
@@ -330,9 +334,9 @@ fn main() -> legit_streams::Result<()> {
     let streams = RedisStreams::open("redis://127.0.0.1:6379")?;
     let config = WorkerConfig {
         concurrency: 4,
-        ..WorkerConfig::new("hash_tasks", "hash_workers", "hash-worker-host1_4242", "hash_results")
+        ..WorkerConfig::new("length_tasks", "length_workers", "length-worker-host1_4242", "length_results")
     };
-    let running = Worker::new(config, streams, hash)?.spawn()?;
+    let running = Worker::new(config, streams, length)?.spawn()?;
 
     // Stop on a signal or when the work runs out; here, after a minute...
     std::thread::sleep(std::time::Duration::from_secs(60));
@@ -386,17 +390,17 @@ fn main() -> legit_streams::Result<()> {
     let streams = RedisStreams::open("redis://127.0.0.1:6379")?;
 
     let task = Task::builder("app", "post", "42")
-        .model_name("example/fnv-1a")
-        .reply_to(legit_streams::reply_to("app", "hash"))
+        .model_name("example/length")
+        .reply_to(legit_streams::reply_to("app", "length"))
         .field("text_data", "Where is the station?")
         .build()?;
-    match Producer::new(streams.clone(), "hash_tasks").send(&task) {
+    match Producer::new(streams.clone(), "length_tasks").send(&task) {
         Ok(id) => println!("sent {} as entry {id}", task.task_id()),
         Err(Error::StreamFull { depth, .. }) => println!("{depth} tasks waiting; try again later"),
         Err(error) => return Err(error),
     }
 
-    let reader = ResultReader::new(streams, "results:app:hash", "app", "app-host1");
+    let reader = ResultReader::new(streams, "results:app:length", "app", "app-host1");
     for received in reader.read(25, Some(Duration::from_secs(5)))? {
         match &received.result {
             Ok(result) if result.is_success() => println!("{}: {:?}", result.task_id(), result.get("result")),
@@ -456,10 +460,10 @@ fn main() -> legit_streams::Result<()> {
     let streams = RedisStreams::open("redis://127.0.0.1:6379")?;
 
     // The worker, on a host that serves the lane...
-    let consumer = legit_streams::fast_consumer_name("hash-worker-host1", std::process::id());
+    let consumer = legit_streams::fast_consumer_name("length-worker-host1", std::process::id());
     let config = FastWorkerConfig {
         concurrency: 4,
-        ..FastWorkerConfig::new("hash_tasks:fast", "hash_workers", consumer, "hash")
+        ..FastWorkerConfig::new("length_tasks:fast", "length_workers", consumer, "length")
     };
     let running = FastWorker::new(config, streams.clone(), |task: &Task, _: &_| {
         let text = task.get("text_data").ok_or_else(|| Failure::new("invalid_task", "no `text_data`"))?;
@@ -468,7 +472,7 @@ fn main() -> legit_streams::Result<()> {
     .spawn()?;
 
     // ...and a caller, in the application.
-    let caller = FastCaller::new(streams, "hash_tasks:fast", "hash");
+    let caller = FastCaller::new(streams, "length_tasks:fast", "length");
     let task = Task::builder("app", "query", "0").field("text_data", "Where is the station?").build()?;
     match caller.call(&task, Duration::from_secs(3)) {
         Ok(result) if result.is_success() => println!("{:?}", result.get("result")),
@@ -655,13 +659,15 @@ fn main() -> legit_streams::Result<()> {
 ```
 
 The crate's tests run on the double. Before release, every command the crate issues, the lease
-renewal and release scripts included, was run against the in-memory double and a Redis 8.0.5
-server and gave identical answers, with no key prefix and with one; every worker and fast-lane
+renewal and release scripts included, and the `XINFO GROUPS` of `Streams::group_backlog` after adds,
+reads, acknowledgements and a claim, was run against the in-memory double and a Redis 8.0.5 server
+and gave identical answers, with no key prefix and with one; every worker and fast-lane
 scenario of the test suite passed against that server too, in both runs. It hasn't been run
 against Redis 6.2. On one machine, with server and client together, a fast-lane call to a handler
 that answers at once took a median of about 0.2 ms and under 0.5 ms at the 99th percentile, over
 10,000 calls; a round trip measures the client, the server and the machine together, so expect
-other numbers elsewhere.
+other numbers elsewhere. The double always knows a group's lag, where a
+server answers nil once entries the group hasn't read have been deleted.
 
 ## Credits
 

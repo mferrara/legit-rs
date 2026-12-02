@@ -192,6 +192,40 @@ pub struct AutoClaim {
     pub deleted: Vec<EntryId>,
 }
 
+/// How much work a consumer group hasn't finished, as `XINFO GROUPS` reports it: what
+/// [`Streams::group_backlog`](crate::Streams::group_backlog) returns.
+///
+/// ```
+/// use legit_streams::GroupBacklog;
+///
+/// let backlog = GroupBacklog::new(64, Some(1_203));
+/// assert_eq!((backlog.pending, backlog.lag), (64, Some(1_203)));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct GroupBacklog {
+    /// Entries delivered to a consumer of the group and not acknowledged: the length of the
+    /// group's pending list.
+    pub pending: u64,
+    /// Entries in the stream not yet delivered to the group. `None` when the server doesn't
+    /// report it: Redis before 7.0 has no `lag`, and Redis 7 and newer answer nil once entries
+    /// the group hasn't read have been deleted.
+    pub lag: Option<u64>,
+}
+
+impl GroupBacklog {
+    /// A backlog of these counts, for an implementation of [`Streams`](crate::Streams) outside
+    /// this crate.
+    ///
+    /// ```
+    /// assert_eq!(legit_streams::GroupBacklog::new(0, None).lag, None);
+    /// ```
+    #[must_use]
+    pub const fn new(pending: u64, lag: Option<u64>) -> Self {
+        Self { pending, lag }
+    }
+}
+
 /// What [`Streams::renew_lease`](crate::Streams::renew_lease) found.
 ///
 /// ```

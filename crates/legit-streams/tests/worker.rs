@@ -797,3 +797,67 @@ fn an_entry_that_becomes_claimable_behind_the_claim_cursor_is_claimed_on_a_later
     assert_eq!(*order.lock().unwrap_or_else(PoisonError::into_inner), ["2", "3", "1"]);
     assert_eq!(streams.xlen(&h.tasks()), Ok(0));
 }
+
+#[test]
+fn a_handler_reads_the_time_its_result_reports_as_processing_ms() {
+    use legit_streams::{FastCaller, FastWorker, FastWorkerConfig, Producer, ResultReader};
+
+    let streams = MemoryStreams::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let handler = {
+        let seen = Arc::clone(&seen);
+        move |_: &Task, context: &Context| {
+            std::thread::sleep(Duration::from_millis(30));
+            seen.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(context.elapsed());
+            Ok(Reply::new())
+        }
+    };
+    let config = WorkerConfig {
+        read_block: Duration::from_millis(20),
+        ..WorkerConfig::new("tasks", GROUP, "worker", "results")
+    };
+    let bulk = Worker::new(config, streams.clone(), handler.clone())
+        .expect("a worker")
+        .spawn()
+        .expect("spawned");
+    let fast_config = FastWorkerConfig {
+        read_block: Duration::from_millis(20),
+        ..FastWorkerConfig::new("tasks:fast", GROUP, "fast-worker", "text")
+    };
+    let fast = FastWorker::new(fast_config, streams.clone(), handler)
+        .expect("a fast worker")
+        .spawn()
+        .expect("spawned");
+
+    let task = Task::builder("app", "post", "1").build().expect("a task");
+    Producer::new(streams.clone(), "tasks").send(&task).expect("sent");
+    let reader = ResultReader::new(streams.clone(), "results", "readers", "reader");
+    let bulk_result = loop {
+        if let Some(received) = reader.read(1, Some(Duration::from_millis(20))).expect("read").pop() {
+            break received.result.expect("a result");
+        }
+    };
+    let fast_task = Task::builder("app", "query", "0").build().expect("a task");
+    let fast_result = FastCaller::new(streams, "tasks:fast", "text")
+        .call(&fast_task, Duration::from_secs(10))
+        .expect("a reply");
+    bulk.stop();
+    fast.stop();
+    bulk.join().expect("stopped");
+    fast.join().expect("stopped");
+
+    let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(seen.len(), 2);
+    for (elapsed, result) in seen.iter().zip([bulk_result, fast_result]) {
+        let reported = result.processing_ms().expect("`processing_ms`");
+        let elapsed = u64::try_from(elapsed.as_millis()).expect("a short time");
+        assert!(elapsed >= 30, "{elapsed} ms");
+        // The worker reads the clock once more, after the handler returns...
+        assert!(
+            reported >= elapsed && reported - elapsed < 20,
+            "{reported} ms reported, {elapsed} ms read"
+        );
+    }
+}

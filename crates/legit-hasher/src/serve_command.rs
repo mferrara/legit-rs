@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use legit_hasher::Settings;
-use legit_hasher::serve::{self, DEFAULT_HEARTBEAT, FetchPolicy, ServeConfig, Server};
+use legit_hasher::serve::{
+    self, BACKLOG_TIMEOUT, DEFAULT_HEARTBEAT, FetchPolicy, ServeConfig, Server, StatsFile, StatsState,
+};
 use legit_streams::{RedisStreams, Streams};
 
 use crate::{Usage, number};
@@ -32,6 +34,7 @@ struct Arguments {
     hosts_files: Vec<PathBuf>,
     shutdown_grace: Duration,
     heartbeat: Duration,
+    stats_file: Option<PathBuf>,
     settings: Settings,
 }
 
@@ -47,6 +50,11 @@ pub(crate) fn serve(rest: &[String]) -> Result<ExitCode, Usage> {
             .allow_hosts_from(&text)
             .map_err(|message| Usage(format!("`{}`, {message}", path.display())))?;
     }
+    let stats_file = arguments
+        .stats_file
+        .as_ref()
+        .map(|path| StatsFile::new(path).map_err(|error| Usage(format!("`--stats-file {}`: {error}", path.display()))))
+        .transpose()?;
     let url = arguments
         .redis
         .clone()
@@ -90,6 +98,11 @@ pub(crate) fn serve(rest: &[String]) -> Result<ExitCode, Usage> {
     let streams = RedisStreams::open(&url)
         .map(|streams| streams.with_key_prefix(arguments.key_prefix.clone()))
         .map_err(|error| Usage(format!("couldn't open `--redis`: {error}")))?;
+    // The stats file reads the backlog on a connection of its own, never one of the workers'...
+    let mut stats_file = stats_file.map(|file| {
+        let backlog: Arc<dyn Streams> = Arc::new(streams.clone().timeout(BACKLOG_TIMEOUT));
+        file.with_backlog(backlog, config.worker.stream.clone(), config.worker.group.clone())
+    });
     let streams: Arc<dyn Streams> = Arc::new(streams);
     let consumer = config.worker.consumer.clone();
     let server = match Server::start(config, streams, None) {
@@ -99,11 +112,20 @@ pub(crate) fn serve(rest: &[String]) -> Result<ExitCode, Usage> {
             return Ok(ExitCode::from(2));
         }
     };
+    let meter = server.meter();
+    // A failed write is logged by the file itself, and never stops the worker...
+    let mut write_stats = |state| {
+        if let Some(file) = stats_file.as_mut() {
+            let _ = file.write(meter.sample(), state);
+        }
+    };
+    write_stats(StatsState::Running);
     let mut last = Instant::now();
     while !stop.load(Ordering::SeqCst) && !server.is_finished() {
         if last.elapsed() >= arguments.heartbeat {
             last = Instant::now();
             heartbeat(&server, &consumer, "running");
+            write_stats(StatsState::Running);
         }
         std::thread::sleep(POLL);
     }
@@ -113,7 +135,9 @@ pub(crate) fn serve(rest: &[String]) -> Result<ExitCode, Usage> {
     }
     server.stop();
     heartbeat(&server, &consumer, "stopping");
-    match server.join() {
+    let joined = server.join();
+    write_stats(StatsState::Stopped);
+    match joined {
         Ok(_) if asked => Ok(ExitCode::SUCCESS),
         Ok(_) => Ok(ExitCode::from(2)),
         Err(error) => {
@@ -174,6 +198,7 @@ fn parse(rest: &[String]) -> Result<Arguments, Usage> {
         hosts_files: Vec::new(),
         shutdown_grace: Duration::from_secs(30),
         heartbeat: DEFAULT_HEARTBEAT,
+        stats_file: None,
         settings: ServeConfig::new("", 0).settings,
     };
     let mut iter = rest.iter();
@@ -219,6 +244,7 @@ fn parse(rest: &[String]) -> Result<Arguments, Usage> {
             }
             "--shutdown-grace" => arguments.shutdown_grace = seconds(value()?)?,
             "--heartbeat" => arguments.heartbeat = seconds(value()?)?,
+            "--stats-file" => arguments.stats_file = Some(PathBuf::from(value()?)),
             "--timings" => arguments.settings.timings = true,
             "--max-pixels" => arguments.settings.max_pixels = Some(number(flag, &value()?, 1)?),
             "--max-text-bytes" => arguments.settings.max_text_bytes = Some(number(flag, &value()?, 0)?),

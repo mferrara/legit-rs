@@ -5,7 +5,7 @@ use std::time::Duration;
 
 #[cfg(doc)]
 use crate::entry::LostLease;
-use crate::entry::{AutoClaim, Entry, EntryId, Pending, Renewal};
+use crate::entry::{AutoClaim, Entry, EntryId, GroupBacklog, Pending, Renewal};
 use crate::error::Result;
 
 /// The Redis stream commands this crate sends, and nothing else. [`RedisStreams`](crate::RedisStreams)
@@ -20,7 +20,8 @@ use crate::error::Result;
 /// The fast lane's commands, [`Streams::xread`], [`Streams::expire`], [`Streams::del`] and
 /// [`Streams::xadd_expire`], came after the others. An implementation written before them still
 /// compiles: their default answers [`Error::Redis`](crate::Error::Redis) for the first three, so
-/// such an implementation serves the bulk lane only.
+/// such an implementation serves the bulk lane only. So did [`Streams::group_backlog`], which no
+/// worker, producer or reader of this crate calls; by default it answers `None`.
 ///
 /// ```
 /// use legit_streams::{MemoryStreams, Streams};
@@ -438,6 +439,35 @@ pub trait Streams: Send + Sync + fmt::Debug {
         self.expire(stream, ttl)?;
         Ok(id)
     }
+
+    /// `XINFO GROUPS stream`: how much work a group has not finished. `None` when this
+    /// implementation can't tell, which is the default for an implementation written before this
+    /// method.
+    ///
+    /// Nothing in this crate calls it: it's for a caller that reports on a group, such as a
+    /// worker's status page, and it should be called off the path that runs tasks.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoGroup`](crate::Error::NoGroup) when the stream or the group doesn't exist, and
+    /// [`Error::Redis`](crate::Error::Redis) when the server refuses it or can't be reached.
+    ///
+    /// ```
+    /// use legit_streams::{GroupBacklog, MemoryStreams, Streams};
+    ///
+    /// let streams = MemoryStreams::new();
+    /// streams.xgroup_create("s", "g")?;
+    /// for _ in 0..3 {
+    ///     streams.xadd("s", &[(b"k".as_slice(), b"v".as_slice())])?;
+    /// }
+    /// streams.xreadgroup("s", "g", "c", 1, None)?;
+    /// assert_eq!(streams.group_backlog("s", "g")?, Some(GroupBacklog::new(1, Some(2))));
+    /// # Ok::<(), legit_streams::Error>(())
+    /// ```
+    fn group_backlog(&self, stream: &str, group: &str) -> Result<Option<GroupBacklog>> {
+        let _ = (stream, group);
+        Ok(None)
+    }
 }
 
 /// The error of a command an implementation doesn't send.
@@ -540,6 +570,10 @@ impl<S: Streams + ?Sized> Streams for std::sync::Arc<S> {
 
     fn xadd_expire(&self, stream: &str, fields: &[(&[u8], &[u8])], ttl: Duration) -> Result<EntryId> {
         (**self).xadd_expire(stream, fields, ttl)
+    }
+
+    fn group_backlog(&self, stream: &str, group: &str) -> Result<Option<GroupBacklog>> {
+        (**self).group_backlog(stream, group)
     }
 }
 

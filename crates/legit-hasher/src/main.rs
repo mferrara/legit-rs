@@ -79,6 +79,9 @@ Serve:
   --shutdown-grace S      seconds a stop waits for tasks already fetching or hashing;
                           a task not yet fetching is released at once (default: 30)
   --heartbeat S           seconds between heartbeat lines (default: 30)
+  --stats-file PATH       rewrite PATH whole with a JSON document of what the worker
+                          has done, at the start, every heartbeat and the stop; its
+                          directory must exist
   --timings               as for run
   Log lines and heartbeats are JSON on standard error. SIGTERM or SIGINT stops it
   cleanly; a second one stops it at once.

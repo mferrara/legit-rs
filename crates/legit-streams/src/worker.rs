@@ -549,6 +549,9 @@ pub struct Context {
     reclaimed: bool,
     flight: Arc<Flight>,
     control: Arc<Control>,
+    clock: Clock,
+    /// When the worker took the task, on `clock`'s monotonic time.
+    started: Duration,
 }
 
 impl Context {
@@ -558,6 +561,8 @@ impl Context {
         reclaimed: bool,
         flight: Arc<Flight>,
         control: Arc<Control>,
+        clock: Clock,
+        started: Duration,
     ) -> Self {
         Self {
             entry_id,
@@ -565,7 +570,25 @@ impl Context {
             reclaimed,
             flight,
             control,
+            clock,
+            started,
         }
+    }
+
+    /// How long since the worker took the task, on the worker's clock: what the result's
+    /// `processing_ms` reports if the handler returns now, to the nanosecond rather than the
+    /// millisecond. It counts the worker's own steps before the handler ran, such as reading the
+    /// delivery count and renewing the lease, as `processing_ms` does.
+    ///
+    /// ```
+    /// # fn f(context: &legit_streams::Context) {
+    /// let so_far = context.elapsed();
+    /// # let _ = so_far;
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn elapsed(&self) -> Duration {
+        self.clock.monotonic().saturating_sub(self.started)
     }
 
     /// The task's stream entry.
@@ -1312,6 +1335,8 @@ impl Run {
             reclaimed,
             Arc::clone(flight),
             Arc::clone(&self.control),
+            self.clock.clone(),
+            started,
         );
         tracing::debug!(task_id = task.task_id(), entry = %entry.id, deliveries, "Running a task");
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| self.handler.handle(&task, &context)));

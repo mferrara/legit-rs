@@ -1,7 +1,7 @@
 [package]
 name = "legit-hasher"
 description = "Every legit-hashes definition, images and text, for callers in any language: a command-line runner over JSON lines with resumable batches, and with the `serve` feature a worker that takes hashing tasks from Redis Streams"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -41,7 +41,7 @@ sha1.workspace = true
 siphasher.workspace = true
 # The `serve` feature's: the Redis Streams work contract it serves, its HTTP client for URL sources,
 # its log lines and its signal handling. Each is explained in the workspace manifest.
-legit-streams = { path = "../legit-streams", version = "0.1.0", optional = true }
+legit-streams = { path = "../legit-streams", version = "0.1.1", optional = true }
 signal-hook = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }

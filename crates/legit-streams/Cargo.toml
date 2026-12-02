@@ -1,13 +1,14 @@
 [package]
 name = "legit-streams"
 description = "A Redis Streams work contract for task and result envelopes, with a worker loop that leases, reclaims and replies, a producer and a result reader"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
 documentation = "https://docs.rs/legit-streams"
+homepage = "https://legitphp.com/crates/legit-streams"
 keywords = ["redis", "streams", "queue", "worker"]
 categories = ["concurrency", "network-programming"]
 # The tests are grouped into one binary.

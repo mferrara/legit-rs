@@ -659,6 +659,9 @@ fn an_implementation_without_the_fast_commands_refuses_them_and_the_call_cleans_
         Err(Error::Redis(_))
     ));
     assert!(matches!(streams.del(&["k"]), Err(Error::Redis(_))));
+    // ...and, written before `group_backlog` too, can't tell a group's backlog.
+    streams.xgroup_create("k", "g").expect("group");
+    assert_eq!(streams.group_backlog("k", "g"), Ok(None));
     let inner = streams.0.clone();
     let caller = FastCaller::new(streams, "tasks:fast", "text");
     let task = Task::builder("app", "query", "0").build().expect("task");

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use redis::{Cmd, Connection, ConnectionAddr, Pipeline, RedisError, Value};
 
-use crate::entry::{AutoClaim, Entry, EntryId, LostLease, Pending, RawFields, Renewal};
+use crate::entry::{AutoClaim, Entry, EntryId, GroupBacklog, LostLease, Pending, RawFields, Renewal};
 use crate::error::{Error, Result};
 use crate::streams::{Streams, expire_seconds};
 
@@ -419,6 +419,25 @@ impl Streams for RedisStreams {
             )),
         }
     }
+
+    fn group_backlog(&self, stream: &str, group: &str) -> Result<Option<GroupBacklog>> {
+        let no_group = || Error::NoGroup {
+            stream: stream.to_owned(),
+            group: group.to_owned(),
+        };
+        let cmd = self.commands().xinfo_groups(stream);
+        let reply = self
+            .with_connection(None, |connection| cmd.query::<Value>(connection))
+            .map_err(|error| {
+                // `XINFO GROUPS` of a missing stream is `ERR no such key`...
+                if is_no_such_key(&error) {
+                    no_group()
+                } else {
+                    redis_error(&error)
+                }
+            })?;
+        parse_backlog(&reply, group)?.ok_or_else(no_group).map(Some)
+    }
 }
 
 /// Builds the commands a [`RedisStreams`] sends, with its key prefix in front of every key: the
@@ -598,6 +617,12 @@ impl Commands<'_> {
         cmd
     }
 
+    fn xinfo_groups(&self, stream: &str) -> Cmd {
+        let mut cmd = redis::cmd("XINFO");
+        cmd.arg("GROUPS").arg(self.key(stream));
+        cmd
+    }
+
     fn xadd_expire(&self, stream: &str, fields: &[(&[u8], &[u8])], ttl: Duration) -> Pipeline {
         let mut pipe = redis::pipe();
         pipe.add_command(self.xadd(stream, fields));
@@ -610,6 +635,11 @@ impl Commands<'_> {
 /// an error a script raised with the code `ERR` and the original error in the message.
 fn is_nogroup(error: &RedisError) -> bool {
     error.code() == Some("NOGROUP") || error.detail().is_some_and(|detail| detail.contains("NOGROUP"))
+}
+
+/// Whether a server's error is the `ERR no such key` that `XINFO` answers for a missing key.
+fn is_no_such_key(error: &RedisError) -> bool {
+    error.code() == Some("ERR") && error.detail().is_some_and(|detail| detail.contains("no such key"))
 }
 
 fn redis_error(error: &RedisError) -> Error {
@@ -738,14 +768,54 @@ fn parse_pending(value: &Value) -> Result<Pending> {
     })
 }
 
+/// One row of `XINFO GROUPS` as name and value pairs: a flat array `[name, value, ...]` over
+/// RESP2, a map over RESP3.
+fn info_row(value: &Value) -> Result<Vec<(&Value, &Value)>> {
+    match value {
+        Value::Map(pairs) => Ok(pairs.iter().map(|(name, value)| (name, value)).collect()),
+        Value::Array(items) if items.len().is_multiple_of(2) => Ok(items
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[name, value]| (name, value))
+            .collect()),
+        other => Err(unexpected("XINFO GROUPS", other)),
+    }
+}
+
+/// The value of the field `name` in a row of `XINFO GROUPS`, read by name, never by position.
+fn info_field<'a>(row: &[(&'a Value, &'a Value)], name: &str) -> Option<&'a Value> {
+    row.iter()
+        .find(|(field, _)| bytes(field) == Some(name.as_bytes()))
+        .map(|(_, value)| *value)
+}
+
+/// The backlog of `group` in an `XINFO GROUPS` reply, or `None` when no row names it. `lag` is
+/// `None` when the row has none (before Redis 7.0) or it's nil.
+fn parse_backlog(reply: &Value, group: &str) -> Result<Option<GroupBacklog>> {
+    for value in array("XINFO GROUPS", reply)? {
+        let row = info_row(value)?;
+        if info_field(&row, "name").and_then(bytes) != Some(group.as_bytes()) {
+            continue;
+        }
+        let pending = info_field(&row, "pending").ok_or_else(|| unexpected("XINFO GROUPS", value))?;
+        let lag = match info_field(&row, "lag") {
+            None | Some(Value::Nil) => None,
+            Some(lag) => Some(count(lag)?),
+        };
+        return Ok(Some(GroupBacklog::new(count(pending)?, lag)));
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use redis::{Arg, Cmd, Value};
 
-    use super::{Commands, is_nogroup, parse_read};
-    use crate::entry::EntryId;
+    use super::{Commands, is_no_such_key, is_nogroup, parse_backlog, parse_read};
+    use crate::entry::{EntryId, GroupBacklog};
 
     /// A command's arguments as text, the command's name first.
     fn args(cmd: &Cmd) -> Vec<String> {
@@ -781,6 +851,7 @@ mod tests {
             (on.xread("s", id, 1, ms), &[6]),
             (on.expire("s", Duration::from_secs(60)), &[1]),
             (on.del(&["s", "t"]), &[1, 2]),
+            (on.xinfo_groups("s"), &[2]),
         ];
         let off = Commands { prefix: "" };
         let unprefixed: Vec<Cmd> = vec![
@@ -800,6 +871,7 @@ mod tests {
             off.xread("s", id, 1, ms),
             off.expire("s", Duration::from_secs(60)),
             off.del(&["s", "t"]),
+            off.xinfo_groups("s"),
         ];
         assert_eq!(cases.len(), unprefixed.len());
         for ((cmd, keys), plain) in cases.iter().zip(&unprefixed) {
@@ -908,5 +980,87 @@ mod tests {
             "a RESP2 reply needs its stream name"
         );
         assert!(parse_read(&Value::Int(1)).is_err());
+    }
+
+    /// A RESP2 row of `XINFO GROUPS`: a flat array of names and values.
+    fn flat_row(pairs: &[(&str, Value)]) -> Value {
+        Value::Array(
+            pairs
+                .iter()
+                .flat_map(|(name, value)| [text(name), value.clone()])
+                .collect(),
+        )
+    }
+
+    /// The same row as RESP3 sends it: a map.
+    fn map_row(pairs: &[(&str, Value)]) -> Value {
+        Value::Map(pairs.iter().map(|(name, value)| (text(name), value.clone())).collect())
+    }
+
+    #[test]
+    fn a_group_backlog_is_read_by_field_name_from_either_shape() {
+        // Redis 7 and newer, with the group second and its fields in a different order...
+        let other = [
+            ("name", text("other")),
+            ("consumers", Value::Int(0)),
+            ("pending", Value::Int(9)),
+        ];
+        let ours = [
+            ("lag", Value::Int(1_203)),
+            ("entries-read", Value::Int(7)),
+            ("last-delivered-id", text("5-0")),
+            ("pending", Value::Int(64)),
+            ("consumers", Value::Int(2)),
+            ("name", text("g")),
+        ];
+        for row in [flat_row, map_row] {
+            let reply = Value::Array(vec![row(&other), row(&ours)]);
+            assert_eq!(
+                parse_backlog(&reply, "g").expect("a readable reply"),
+                Some(GroupBacklog::new(64, Some(1_203)))
+            );
+            assert_eq!(parse_backlog(&reply, "missing").expect("a readable reply"), None);
+        }
+        // ...Redis 7 after entries the group hasn't read were deleted, and Redis 6.2, with no `lag`.
+        let nil_lag = [("name", text("g")), ("pending", Value::Int(2)), ("lag", Value::Nil)];
+        let no_lag = [("name", text("g")), ("pending", text("2"))];
+        for row in [
+            flat_row(&nil_lag),
+            map_row(&nil_lag),
+            flat_row(&no_lag),
+            map_row(&no_lag),
+        ] {
+            assert_eq!(
+                parse_backlog(&Value::Array(vec![row]), "g").expect("a readable reply"),
+                Some(GroupBacklog::new(2, None))
+            );
+        }
+        assert_eq!(parse_backlog(&Value::Array(Vec::new()), "g").expect("no groups"), None);
+    }
+
+    #[test]
+    fn a_malformed_group_backlog_is_an_error() {
+        let odd = Value::Array(vec![Value::Array(vec![text("name"), text("g"), text("pending")])]);
+        assert!(parse_backlog(&odd, "g").is_err());
+        let no_pending = Value::Array(vec![flat_row(&[("name", text("g"))])]);
+        assert!(parse_backlog(&no_pending, "g").is_err());
+        let negative = Value::Array(vec![flat_row(&[("name", text("g")), ("pending", Value::Int(-1))])]);
+        assert!(parse_backlog(&negative, "g").is_err());
+        assert!(parse_backlog(&Value::Int(1), "g").is_err());
+    }
+
+    #[test]
+    fn xinfo_on_a_missing_key_is_told_apart_from_other_errors() {
+        let error = |reply: &[u8]| {
+            redis::parse_redis_value(reply)
+                .expect("a reply")
+                .extract_error()
+                .expect_err("an error reply")
+        };
+        assert!(is_no_such_key(&error(b"-ERR no such key\r\n")));
+        assert!(!is_no_such_key(&error(
+            b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
+        )));
+        assert!(!is_no_such_key(&error(b"-ERR unknown command 'XINFO'\r\n")));
     }
 }

@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use crate::support::{self, http::HttpServer};
 
 /// Every log line written in this test binary, from any thread.
-fn logs() -> &'static Mutex<Vec<u8>> {
+pub(crate) fn logs() -> &'static Mutex<Vec<u8>> {
     static LOGS: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
     LOGS.get_or_init(|| {
         let logs = Arc::new(Mutex::new(Vec::new()));

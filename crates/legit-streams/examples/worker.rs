@@ -1,11 +1,11 @@
-//! A worker for a made-up kind of task, `hash`: it reads `hash_tasks` with the group
-//! `hash_workers` and answers each task with a hash of its `text_data`.
+//! A worker for a made-up kind of task, `length`: it reads `length_tasks` with the group
+//! `length_workers` and answers each task with the length of its `text_data`.
 //!
 //! `cargo run --example worker` runs it on the in-memory double, with no server: it adds three
 //! tasks itself, as a producer would, prints their results, and stops.
 //!
 //! With `REDIS_URL` set, such as `REDIS_URL=redis://127.0.0.1:6379 cargo run --example worker`,
-//! it serves `hash_tasks` on that server for a minute and then stops cleanly, releasing anything
+//! it serves `length_tasks` on that server for a minute and then stops cleanly, releasing anything
 //! still running. Send it tasks from another terminal with the `producer` example and the same
 //! `REDIS_URL`; the producer prints the results.
 
@@ -17,10 +17,10 @@ use legit_streams::{
 };
 
 /// The one model this worker serves.
-const MODEL: &str = "example/fnv-1a";
+const MODEL: &str = "example/length";
 
-/// The handler: the task's text, hashed.
-fn hash(task: &Task, context: &Context) -> Result<Reply, Failure> {
+/// The handler: the length of the task's text.
+fn length(task: &Task, context: &Context) -> Result<Reply, Failure> {
     // The kind's required payload: without it the task is `invalid_task`...
     let text = task
         .get("text_data")
@@ -34,14 +34,7 @@ fn hash(task: &Task, context: &Context) -> Result<Reply, Failure> {
     // A long handler checks in between stages, to stop early when the worker stops or the lease
     // is lost...
     context.checkpoint()?;
-    Ok(Reply::new().field("result", format!("{:016x}", fnv1a(text.as_bytes()))))
-}
-
-/// The 64-bit FNV-1a hash.
-fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
+    Ok(Reply::new().field("result", format!("{} bytes", text.len())))
 }
 
 fn main() -> legit_streams::Result<()> {
@@ -55,20 +48,20 @@ fn main() -> legit_streams::Result<()> {
         concurrency: 2,
         read_block: Duration::from_millis(500),
         ..WorkerConfig::new(
-            "hash_tasks",
-            "hash_workers",
-            format!("hash-worker-example_{}", std::process::id()),
-            "hash_results",
+            "length_tasks",
+            "length_workers",
+            format!("length-worker-example_{}", std::process::id()),
+            "length_results",
         )
     };
-    let running = Worker::new(config, Arc::clone(&streams), hash)?.spawn()?;
+    let running = Worker::new(config, Arc::clone(&streams), length)?.spawn()?;
 
     if url.is_some() {
-        println!("Serving `hash_tasks` for 60 s. Run the `producer` example with the same REDIS_URL to send tasks.");
+        println!("Serving `length_tasks` for 60 s. Run the `producer` example with the same REDIS_URL to send tasks.");
         std::thread::sleep(Duration::from_secs(60));
     } else {
         // No server: send three tasks as a producer would, and read their results...
-        let producer = Producer::new(Arc::clone(&streams), "hash_tasks");
+        let producer = Producer::new(Arc::clone(&streams), "length_tasks");
         for (text, model) in [
             ("Where is the station?", ""),
             ("Bonjour", MODEL),
@@ -76,12 +69,12 @@ fn main() -> legit_streams::Result<()> {
         ] {
             let task = Task::builder("app", "post", "42")
                 .model_name(model)
-                .reply_to(legit_streams::reply_to("app", "hash"))
+                .reply_to(legit_streams::reply_to("app", "length"))
                 .field("text_data", text)
                 .build()?;
             producer.send(&task)?;
         }
-        let reader = ResultReader::new(Arc::clone(&streams), "results:app:hash", "app", "app-example");
+        let reader = ResultReader::new(Arc::clone(&streams), "results:app:length", "app", "app-example");
         let (mut read, started) = (0, Instant::now());
         while read < 3 && started.elapsed() < Duration::from_secs(10) {
             for received in reader.read(10, Some(Duration::from_millis(100)))? {

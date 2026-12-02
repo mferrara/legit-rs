@@ -1,4 +1,4 @@
-//! The fast lane of a made-up kind, `hash`: a fast worker serving `hash_tasks:fast`, and a caller
+//! The fast lane of a made-up kind, `length`: a fast worker serving `length_tasks:fast`, and a caller
 //! that sends a task there and waits for its reply, in one process.
 //!
 //! `cargo run --example fast` runs both on the in-memory double, with no server.
@@ -19,10 +19,10 @@ fn main() -> legit_streams::Result<()> {
     };
 
     // The worker, on a host that serves the lane...
-    let consumer = fast_consumer_name("hash-worker-example", std::process::id());
+    let consumer = fast_consumer_name("length-worker-example", std::process::id());
     let config = FastWorkerConfig {
         concurrency: 2,
-        ..FastWorkerConfig::new("hash_tasks:fast", "hash_workers", consumer, "hash")
+        ..FastWorkerConfig::new("length_tasks:fast", "length_workers", consumer, "length")
     };
     let running = FastWorker::new(config, Arc::clone(&streams), |task: &Task, _: &_| {
         // The kind's required payload: without it the task is `invalid_task`...
@@ -35,7 +35,7 @@ fn main() -> legit_streams::Result<()> {
 
     // ...and a caller, in the application. The builder's generated `task_id` carries the random
     // bits a fast task needs: its reply key is named after it.
-    let caller = FastCaller::new(Arc::clone(&streams), "hash_tasks:fast", "hash");
+    let caller = FastCaller::new(Arc::clone(&streams), "length_tasks:fast", "length");
     for text in ["Where is the station?", "Bonjour"] {
         let task = Task::builder("app", "query", "0").field("text_data", text).build()?;
         match caller.call(&task, Duration::from_secs(3)) {

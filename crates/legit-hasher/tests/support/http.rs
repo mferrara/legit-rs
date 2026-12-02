@@ -9,6 +9,7 @@
 //! `/redirect-body/<bytes>/<name>`, a redirect whose own body is that long;
 //! `/redirect-endless/<name>`, a redirect whose own body never ends; `/expired`, `/missing`,
 //! `/broken`; `/declared-big`; `/endless`; `/stall-headers` and `/stall-body/<name>`;
+//! `/slow/<ms>/<name>`, the file after a wait of that many milliseconds;
 //! `/cookie/<name>`, the file with a `Set-Cookie`; `/early-redirect/<name>`, a `103 Early Hints`
 //! head and then a redirect with no body to the file, in one write, and
 //! `/early-redirect-split/<name>`, the same in pieces that split both status lines and the end of
@@ -285,6 +286,13 @@ fn answer(stream: &mut TcpStream, state: &State, port: u16, connection: u64, hea
             );
             endless(stream, state);
             false
+        }
+        ["slow", ms, name] => {
+            std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
+            match state.files.get(*name) {
+                Some(bytes) => reply(stream, "200 OK", "Content-Type: image/png\r\n", bytes),
+                None => reply(stream, "404 Not Found", "", b"not found"),
+            }
         }
         ["cookie", name] => match state.files.get(*name) {
             Some(bytes) => reply(stream, "200 OK", "Set-Cookie: session=COOKIE-SECRET; Path=/\r\n", bytes),

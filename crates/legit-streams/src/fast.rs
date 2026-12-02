@@ -593,7 +593,15 @@ impl FastRun {
             }
         };
         // Read with `>` and never claimed, so this is always the first delivery...
-        let context = Context::new(entry.id, 1, false, Arc::clone(flight), Arc::clone(&self.control));
+        let context = Context::new(
+            entry.id,
+            1,
+            false,
+            Arc::clone(flight),
+            Arc::clone(&self.control),
+            self.clock.clone(),
+            started,
+        );
         tracing::debug!(task_id = task.task_id(), entry = %entry.id, "Running a fast task");
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| self.handler.handle(&task, &context)));
         let result = worker::answer(&task, outcome).unwrap_or_else(|| {
