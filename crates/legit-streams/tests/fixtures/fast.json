@@ -1,0 +1,802 @@
+{
+  "about": "The fast lane's requests, replies and reply keys. A request case gives the task a caller passes to `FastCaller::call` (`build`), the caller's clock and timeout, and the exact fields it adds to the fast task stream. A reply case gives a request's fields, what the handler does, and the exact fields of the reply on its key, on a manual clock that doesn't move while the task runs. A reply-key case gives a `reply_to` and `task_id` pair, the kind of the worker's lane, and whether that worker answers it. `pins` says what each case pins down. The order of the fields is this crate's: the contract reads and writes them as maps. Ids, names and payloads are made up.",
+  "requests": [
+    {
+      "name": "query-request",
+      "pins": [
+        "the v1 identity, a `{app}_{ULID}` task id, `embed_role=query`, a per-request `reply_to` and an absolute `deadline_ms` of now plus the timeout, in milliseconds",
+        "the reply key is `results:{app}:{kind}:rpc:{task_id}`, here of the `text` kind",
+        "the v1 text envelope plus `reply_to` and an optional absolute `deadline_ms` in Unix epoch milliseconds"
+      ],
+      "build": {
+        "source": "app",
+        "model_type": "query",
+        "model_id": "0",
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P0W",
+        "task_name": "query",
+        "model_name": "example/text-model",
+        "extra": [
+          [
+            "embed_role",
+            "query"
+          ],
+          [
+            "text_data",
+            "Where is the station?"
+          ]
+        ],
+        "now_ms": 1700000000000,
+        "timeout_ms": 3000
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0W"
+        ],
+        [
+          "model_type",
+          "query"
+        ],
+        [
+          "model_id",
+          "0"
+        ],
+        [
+          "task_name",
+          "query"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "source",
+          "app"
+        ],
+        [
+          "v",
+          "1"
+        ],
+        [
+          "reply_to",
+          "results:app:text:rpc:app_01JDV3XK6T9Q4M8R2B7C5N1P0W"
+        ],
+        [
+          "embed_role",
+          "query"
+        ],
+        [
+          "text_data",
+          "Where is the station?"
+        ],
+        [
+          "deadline_ms",
+          "1700000003000"
+        ]
+      ]
+    },
+    {
+      "name": "request-replaces-a-reply-stream-and-deadline-of-the-tasks",
+      "pins": [
+        "the caller sets `reply_to` and `deadline_ms` itself, over anything the envelope had",
+        "a bulk `results:{app}:text` reply stream would get no answer"
+      ],
+      "build": {
+        "source": "app",
+        "model_type": "query",
+        "model_id": "0",
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P0X",
+        "reply_to": "results:app:text",
+        "extra": [
+          [
+            "deadline_ms",
+            "1"
+          ],
+          [
+            "text_data",
+            "hello"
+          ]
+        ],
+        "now_ms": 1700000000000,
+        "timeout_ms": 250
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0X"
+        ],
+        [
+          "model_type",
+          "query"
+        ],
+        [
+          "model_id",
+          "0"
+        ],
+        [
+          "task_name",
+          "default"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "source",
+          "app"
+        ],
+        [
+          "v",
+          "1"
+        ],
+        [
+          "reply_to",
+          "results:app:text:rpc:app_01JDV3XK6T9Q4M8R2B7C5N1P0X"
+        ],
+        [
+          "text_data",
+          "hello"
+        ],
+        [
+          "deadline_ms",
+          "1700000000250"
+        ]
+      ]
+    },
+    {
+      "name": "request-with-a-zero-timeout-waits-a-millisecond",
+      "pins": [
+        "the block window is at least 1 ms",
+        "the deadline is now plus that window"
+      ],
+      "build": {
+        "source": "app",
+        "model_type": "query",
+        "model_id": "0",
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P0Y",
+        "extra": [
+          [
+            "text_data",
+            "hello"
+          ]
+        ],
+        "now_ms": 1700000000000,
+        "timeout_ms": 0
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0Y"
+        ],
+        [
+          "model_type",
+          "query"
+        ],
+        [
+          "model_id",
+          "0"
+        ],
+        [
+          "task_name",
+          "default"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "source",
+          "app"
+        ],
+        [
+          "v",
+          "1"
+        ],
+        [
+          "reply_to",
+          "results:app:text:rpc:app_01JDV3XK6T9Q4M8R2B7C5N1P0Y"
+        ],
+        [
+          "text_data",
+          "hello"
+        ],
+        [
+          "deadline_ms",
+          "1700000000001"
+        ]
+      ]
+    }
+  ],
+  "replies": [
+    {
+      "name": "success-reply",
+      "pins": [
+        "one result entry on `reply_to` with the bulk lane's result fields and encoding",
+        "a success payload per task, echoing the task's metadata",
+        "the caller reads the reply as the bulk lane's result, `embedding` with `embedding_format`"
+      ],
+      "handler": "embedding",
+      "request": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0W"
+        ],
+        [
+          "model_type",
+          "query"
+        ],
+        [
+          "model_id",
+          "0"
+        ],
+        [
+          "task_name",
+          "query"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "source",
+          "app"
+        ],
+        [
+          "v",
+          "1"
+        ],
+        [
+          "reply_to",
+          "results:app:text:rpc:app_01JDV3XK6T9Q4M8R2B7C5N1P0W"
+        ],
+        [
+          "embed_role",
+          "query"
+        ],
+        [
+          "text_data",
+          "Where is the station?"
+        ],
+        [
+          "deadline_ms",
+          "1700000003000"
+        ]
+      ],
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0W"
+        ],
+        [
+          "model_type",
+          "query"
+        ],
+        [
+          "model_id",
+          "0"
+        ],
+        [
+          "task_name",
+          "query"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "status",
+          "success"
+        ],
+        [
+          "worker_id",
+          "host1-fast_1"
+        ],
+        [
+          "processing_ms",
+          "0"
+        ],
+        [
+          "embedding",
+          "AACAPwAAAEA="
+        ],
+        [
+          "embedding_format",
+          "base64_fp32"
+        ],
+        [
+          "dimensions",
+          "2"
+        ]
+      ]
+    },
+    {
+      "name": "error-reply",
+      "pins": [
+        "`status=error` on `reply_to` for an unsupported model",
+        "a rejection becomes an error payload on the reply key"
+      ],
+      "handler": "unsupported",
+      "request": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0X"
+        ],
+        [
+          "model_type",
+          "query"
+        ],
+        [
+          "model_id",
+          "0"
+        ],
+        [
+          "task_name",
+          "query"
+        ],
+        [
+          "model_name",
+          "example/other-model"
+        ],
+        [
+          "source",
+          "app"
+        ],
+        [
+          "v",
+          "1"
+        ],
+        [
+          "reply_to",
+          "results:app:text:rpc:app_01JDV3XK6T9Q4M8R2B7C5N1P0X"
+        ],
+        [
+          "text_data",
+          "hello"
+        ]
+      ],
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0X"
+        ],
+        [
+          "model_type",
+          "query"
+        ],
+        [
+          "model_id",
+          "0"
+        ],
+        [
+          "task_name",
+          "query"
+        ],
+        [
+          "model_name",
+          "example/other-model"
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "unsupported_model"
+        ],
+        [
+          "error",
+          "no model `example/other-model`"
+        ],
+        [
+          "worker_id",
+          "host1-fast_1"
+        ],
+        [
+          "processing_ms",
+          "0"
+        ],
+        [
+          "supported_models",
+          "[\"example/text-model\"]"
+        ]
+      ]
+    },
+    {
+      "name": "error-reply-to-an-invalid-envelope",
+      "pins": [
+        "a task without its identity fields is rejected",
+        "the rejection is answered on the reply key, not dropped, because the reply key is valid",
+        "an envelope the worker can't read gets `error_type` `invalid_task`; the result always carries the four echoes, `unknown` for a missing `model_type`, `model_id` and `task_name`, and `model_name` as sent, empty when there was none; the message is this crate's"
+      ],
+      "handler": "unreached",
+      "request": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0Y"
+        ],
+        [
+          "v",
+          "1"
+        ],
+        [
+          "reply_to",
+          "results:app:text:rpc:app_01JDV3XK6T9Q4M8R2B7C5N1P0Y"
+        ],
+        [
+          "text_data",
+          "hello"
+        ]
+      ],
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0Y"
+        ],
+        [
+          "model_type",
+          "unknown"
+        ],
+        [
+          "model_id",
+          "unknown"
+        ],
+        [
+          "task_name",
+          "unknown"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "invalid_task"
+        ],
+        [
+          "error",
+          "the envelope has no `model_type` field"
+        ],
+        [
+          "worker_id",
+          "host1-fast_1"
+        ],
+        [
+          "processing_ms",
+          "0"
+        ]
+      ]
+    },
+    {
+      "name": "abandoned-request",
+      "pins": [
+        "a request the handler abandons gets one error result, `internal`, not silence, so its caller falls back at once",
+        "the message is this crate's"
+      ],
+      "handler": "abandon",
+      "request": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0Z"
+        ],
+        [
+          "model_type",
+          "query"
+        ],
+        [
+          "model_id",
+          "0"
+        ],
+        [
+          "task_name",
+          "query"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "source",
+          "app"
+        ],
+        [
+          "v",
+          "1"
+        ],
+        [
+          "reply_to",
+          "results:app:text:rpc:app_01JDV3XK6T9Q4M8R2B7C5N1P0Z"
+        ],
+        [
+          "text_data",
+          "hello"
+        ]
+      ],
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0Z"
+        ],
+        [
+          "model_type",
+          "query"
+        ],
+        [
+          "model_id",
+          "0"
+        ],
+        [
+          "task_name",
+          "query"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "internal"
+        ],
+        [
+          "error",
+          "the handler abandoned the task before it finished"
+        ],
+        [
+          "worker_id",
+          "host1-fast_1"
+        ],
+        [
+          "processing_ms",
+          "0"
+        ]
+      ]
+    },
+    {
+      "name": "request-read-before-a-stop",
+      "pins": [
+        "a worker asked to stop answers what it has read: a handler that returns at its checkpoint once the worker is stopping gets one `internal` error result",
+        "the message is this crate's"
+      ],
+      "handler": "stopping",
+      "request": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "model_type",
+          "query"
+        ],
+        [
+          "model_id",
+          "0"
+        ],
+        [
+          "task_name",
+          "query"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "source",
+          "app"
+        ],
+        [
+          "v",
+          "1"
+        ],
+        [
+          "reply_to",
+          "results:app:text:rpc:app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "text_data",
+          "hello"
+        ]
+      ],
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "model_type",
+          "query"
+        ],
+        [
+          "model_id",
+          "0"
+        ],
+        [
+          "task_name",
+          "query"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "internal"
+        ],
+        [
+          "error",
+          "the worker stopped before the task finished"
+        ],
+        [
+          "worker_id",
+          "host1-fast_1"
+        ],
+        [
+          "processing_ms",
+          "0"
+        ]
+      ]
+    }
+  ],
+  "reply_keys": [
+    {
+      "name": "the-reply-key-of-the-task",
+      "pins": [
+        "a worker answers the key `results:{app}:{kind}:rpc:{task_id}` of the task's own id and the lane's own kind"
+      ],
+      "reply_to": "results:app:text:rpc:app_01JDV3XK6T9Q4M8R2B7C5N1P0W",
+      "kind": "text",
+      "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P0W",
+      "valid": true
+    },
+    {
+      "name": "a-second-kind",
+      "pins": [
+        "the kind is the lane's: an `image` lane answers `results:{app}:image:rpc:{task_id}`"
+      ],
+      "reply_to": "results:app:image:rpc:app_01JDV3XK6T9Q4M8R2B7C5N1P0W",
+      "kind": "image",
+      "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P0W",
+      "valid": true
+    },
+    {
+      "name": "the-text-key-to-an-image-lane",
+      "pins": [
+        "a worker answers only reply keys of its own lane's kind"
+      ],
+      "reply_to": "results:app:text:rpc:app_01JDV3XK6T9Q4M8R2B7C5N1P0W",
+      "kind": "image",
+      "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P0W",
+      "valid": false
+    },
+    {
+      "name": "an-app-of-digits-dashes-and-underscores",
+      "pins": [
+        "`<app>` is `[a-z0-9_-]+`"
+      ],
+      "reply_to": "results:my-app_2:text:rpc:my-app_2_1",
+      "kind": "text",
+      "task_id": "my-app_2_1",
+      "valid": true
+    },
+    {
+      "name": "a-task-id-with-colons",
+      "pins": [
+        "a task id is 1 to 64 ASCII letters, digits, `_` and `-`, so a key whose id holds a `:` gets no answer"
+      ],
+      "reply_to": "results:app:text:rpc:a:b",
+      "kind": "text",
+      "task_id": "a:b",
+      "valid": false
+    },
+    {
+      "name": "another-tasks-id",
+      "pins": [
+        "another task's id is false"
+      ],
+      "reply_to": "results:app:text:rpc:app_2",
+      "kind": "text",
+      "task_id": "app_1",
+      "valid": false
+    },
+    {
+      "name": "the-bulk-reply-stream",
+      "pins": [
+        "a bulk `results:<app>:text` stream is false"
+      ],
+      "reply_to": "results:app:text",
+      "kind": "text",
+      "task_id": "app_1",
+      "valid": false
+    },
+    {
+      "name": "another-lanes-kind",
+      "pins": [
+        "a worker answers only reply keys of its own lane's kind"
+      ],
+      "reply_to": "results:app:image:rpc:app_1",
+      "kind": "text",
+      "task_id": "app_1",
+      "valid": false
+    },
+    {
+      "name": "trailing-bytes",
+      "pins": [
+        "trailing bytes are false"
+      ],
+      "reply_to": "results:app:text:rpc:app_1x",
+      "kind": "text",
+      "task_id": "app_1",
+      "valid": false
+    },
+    {
+      "name": "a-capital-in-the-app",
+      "pins": [
+        "lowercase only, unlike a bulk reply stream"
+      ],
+      "reply_to": "results:App:text:rpc:app_1",
+      "kind": "text",
+      "task_id": "app_1",
+      "valid": false
+    },
+    {
+      "name": "an-empty-app",
+      "pins": [
+        "`+`, at least one character"
+      ],
+      "reply_to": "results::text:rpc:app_1",
+      "kind": "text",
+      "task_id": "app_1",
+      "valid": false
+    },
+    {
+      "name": "an-empty-task-id",
+      "pins": [
+        "an empty task id is false"
+      ],
+      "reply_to": "results:app:text:rpc:",
+      "kind": "text",
+      "task_id": "",
+      "valid": false
+    },
+    {
+      "name": "a-head-with-two-segments-before-text",
+      "pins": [
+        "the whole key must match, so `<app>` holds no `:`"
+      ],
+      "reply_to": "results:app:x:text:rpc:app_1",
+      "kind": "text",
+      "task_id": "app_1",
+      "valid": false
+    },
+    {
+      "name": "an-app-over-32-bytes",
+      "pins": [
+        "an application name is 1 to 32 lowercase ASCII letters, digits, `_` and `-`"
+      ],
+      "reply_to": "results:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:text:rpc:app_1",
+      "kind": "text",
+      "task_id": "app_1",
+      "valid": false
+    },
+    {
+      "name": "a-task-id-over-64-bytes",
+      "pins": [
+        "a task id is at most 64 bytes"
+      ],
+      "reply_to": "results:app:text:rpc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "kind": "text",
+      "task_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": false
+    }
+  ]
+}

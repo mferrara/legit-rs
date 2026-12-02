@@ -10,6 +10,7 @@ This is not an official Laravel project.
 | Crate | What it does | Docs |
 | --- | --- | --- |
 | [`legit-hashes`](crates/legit-hashes/README.md) | Similarity hashes for images and text, with versioned, frozen definitions. | [docs.rs](https://docs.rs/legit-hashes) |
+| [`legit-streams`](crates/legit-streams/README.md) | A work contract over Redis Streams: task and result envelopes, a worker with leases and reclaim, a producer, a result reader and a fast request-and-reply lane. | [docs.rs](https://docs.rs/legit-streams) |
 
 ## Requirements
 

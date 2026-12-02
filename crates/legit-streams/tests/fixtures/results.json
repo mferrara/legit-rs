@@ -1,0 +1,1228 @@
+{
+  "about": "Result envelopes. `build` is the typed input to `TaskResult::success` or `TaskResult::failure` (`echo` fields are added as a worker echoes them, before `extra`); `fields` is the exact field list; `pins` says what each case pins down. The order of a result's fields is this crate's; the names and values are the contract's.",
+  "cases": [
+    {
+      "name": "success-embedding",
+      "pins": [
+        "`task_id`, `status`, the embedding as `base64_fp32` tagged by `embedding_format`, emitted `dimensions`",
+        "`embedder_key` and `metadata` echoed",
+        "a reader decodes `embedding` by its `embedding_format`",
+        "`worker_id` and `processing_ms`"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P0Y",
+        "status": "success",
+        "model_type": "post",
+        "model_id": "42",
+        "task_name": "default",
+        "model_name": "example/text-model",
+        "worker_id": "worker-1",
+        "processing_ms": 0,
+        "echo": [
+          [
+            "embedder_key",
+            "posts-v2"
+          ],
+          [
+            "metadata",
+            "{\"tenant\":7}"
+          ]
+        ],
+        "extra": [
+          [
+            "embedding",
+            "AACAPwAAAEA="
+          ],
+          [
+            "embedding_format",
+            "base64_fp32"
+          ],
+          [
+            "dimensions",
+            "2"
+          ]
+        ]
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0Y"
+        ],
+        [
+          "model_type",
+          "post"
+        ],
+        [
+          "model_id",
+          "42"
+        ],
+        [
+          "task_name",
+          "default"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "status",
+          "success"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "0"
+        ],
+        [
+          "embedder_key",
+          "posts-v2"
+        ],
+        [
+          "metadata",
+          "{\"tenant\":7}"
+        ],
+        [
+          "embedding",
+          "AACAPwAAAEA="
+        ],
+        [
+          "embedding_format",
+          "base64_fp32"
+        ],
+        [
+          "dimensions",
+          "2"
+        ]
+      ]
+    },
+    {
+      "name": "success-asr",
+      "pins": [
+        "the output is one JSON string in `result`; `model_name` names the pipeline that ran",
+        "`result` holds JSON, which a reader decodes"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P10",
+        "status": "success",
+        "model_type": "recording",
+        "model_id": "7",
+        "task_name": "transcribe",
+        "model_name": "asr:example-pipeline",
+        "worker_id": "worker-1",
+        "processing_ms": 84211,
+        "extra": [
+          [
+            "result",
+            "{\"schema\":\"example-asr/1\",\"language\":\"en\",\"segments\":[]}"
+          ]
+        ]
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "model_type",
+          "recording"
+        ],
+        [
+          "model_id",
+          "7"
+        ],
+        [
+          "task_name",
+          "transcribe"
+        ],
+        [
+          "model_name",
+          "asr:example-pipeline"
+        ],
+        [
+          "status",
+          "success"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "84211"
+        ],
+        [
+          "result",
+          "{\"schema\":\"example-asr/1\",\"language\":\"en\",\"segments\":[]}"
+        ]
+      ]
+    },
+    {
+      "name": "error-untyped",
+      "pins": [
+        "a result from an older worker that sent no `error_type`: a worker must send one, and a reader must still accept a result without it",
+        "a reader takes such an error as a failure that won't pass on a retry, and reads `error` alone"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P0X",
+        "status": "error",
+        "error": "the text is empty",
+        "model_type": "post",
+        "model_id": "42",
+        "task_name": "embed_post",
+        "model_name": "example/text-model",
+        "worker_id": "worker-1",
+        "processing_ms": 3,
+        "extra": []
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0X"
+        ],
+        [
+          "model_type",
+          "post"
+        ],
+        [
+          "model_id",
+          "42"
+        ],
+        [
+          "task_name",
+          "embed_post"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error",
+          "the text is empty"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "3"
+        ]
+      ]
+    },
+    {
+      "name": "error-invalid_dimensions",
+      "pins": [
+        "`error_type=invalid_dimensions` for an output width the model can't give",
+        "the error adds `dimensions_requested` and `supported_dimensions`"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P0Y",
+        "status": "error",
+        "error": "the model emits 1024 dimensions; 256 isn't allowed",
+        "error_type": "invalid_dimensions",
+        "model_type": "post",
+        "model_id": "42",
+        "task_name": "default",
+        "model_name": "example/text-model",
+        "worker_id": "worker-1",
+        "processing_ms": 1,
+        "echo": [
+          [
+            "embedder_key",
+            "posts-v2"
+          ],
+          [
+            "metadata",
+            "{\"tenant\":7}"
+          ]
+        ],
+        "extra": [
+          [
+            "dimensions_requested",
+            "256"
+          ],
+          [
+            "supported_dimensions",
+            "[1024]"
+          ]
+        ]
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P0Y"
+        ],
+        [
+          "model_type",
+          "post"
+        ],
+        [
+          "model_id",
+          "42"
+        ],
+        [
+          "task_name",
+          "default"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "invalid_dimensions"
+        ],
+        [
+          "error",
+          "the model emits 1024 dimensions; 256 isn't allowed"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "1"
+        ],
+        [
+          "embedder_key",
+          "posts-v2"
+        ],
+        [
+          "metadata",
+          "{\"tenant\":7}"
+        ],
+        [
+          "dimensions_requested",
+          "256"
+        ],
+        [
+          "supported_dimensions",
+          "[1024]"
+        ]
+      ]
+    },
+    {
+      "name": "error-unsupported_model",
+      "pins": [
+        "an error result echoes the task's identity and carries `worker_id` and `processing_ms`",
+        "`status=error`, `error` and an `error_type`, sent to `reply_to` like a success",
+        "`unsupported_model`: the worker doesn't serve the requested model or method, and never substitutes another",
+        "the error adds `model_name` and `supported_models`",
+        "the contract doesn't fix the encoding of `supported_models`; a JSON array is this fixture's choice"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P10",
+        "status": "error",
+        "error": "no model `example/unknown`",
+        "error_type": "unsupported_model",
+        "model_type": "recording",
+        "model_id": "7",
+        "task_name": "transcribe",
+        "model_name": "example/unknown",
+        "worker_id": "worker-1",
+        "processing_ms": 1532,
+        "extra": [
+          [
+            "supported_models",
+            "[\"example/model-a\",\"example/model-b\"]"
+          ]
+        ]
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "model_type",
+          "recording"
+        ],
+        [
+          "model_id",
+          "7"
+        ],
+        [
+          "task_name",
+          "transcribe"
+        ],
+        [
+          "model_name",
+          "example/unknown"
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "unsupported_model"
+        ],
+        [
+          "error",
+          "no model `example/unknown`"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "1532"
+        ],
+        [
+          "supported_models",
+          "[\"example/model-a\",\"example/model-b\"]"
+        ]
+      ]
+    },
+    {
+      "name": "error-download_failed",
+      "pins": [
+        "an error result echoes the task's identity and carries `worker_id` and `processing_ms`",
+        "`status=error`, `error` and an `error_type`, sent to `reply_to` like a success",
+        "`download_failed`: a payload given by reference couldn't be fetched"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P10",
+        "status": "error",
+        "error": "the download answered 404",
+        "error_type": "download_failed",
+        "model_type": "recording",
+        "model_id": "7",
+        "task_name": "transcribe",
+        "model_name": "",
+        "worker_id": "worker-1",
+        "processing_ms": 1532,
+        "extra": []
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "model_type",
+          "recording"
+        ],
+        [
+          "model_id",
+          "7"
+        ],
+        [
+          "task_name",
+          "transcribe"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "download_failed"
+        ],
+        [
+          "error",
+          "the download answered 404"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "1532"
+        ]
+      ]
+    },
+    {
+      "name": "error-url_expired",
+      "pins": [
+        "an error result echoes the task's identity and carries `worker_id` and `processing_ms`",
+        "`status=error`, `error` and an `error_type`, sent to `reply_to` like a success",
+        "`url_expired`: a payload given by reference couldn't be fetched because the URL's credential was refused"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P10",
+        "status": "error",
+        "error": "the presigned URL has expired",
+        "error_type": "url_expired",
+        "model_type": "recording",
+        "model_id": "7",
+        "task_name": "transcribe",
+        "model_name": "",
+        "worker_id": "worker-1",
+        "processing_ms": 1532,
+        "extra": []
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "model_type",
+          "recording"
+        ],
+        [
+          "model_id",
+          "7"
+        ],
+        [
+          "task_name",
+          "transcribe"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "url_expired"
+        ],
+        [
+          "error",
+          "the presigned URL has expired"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "1532"
+        ]
+      ]
+    },
+    {
+      "name": "error-decode_failed",
+      "pins": [
+        "an error result echoes the task's identity and carries `worker_id` and `processing_ms`",
+        "`status=error`, `error` and an `error_type`, sent to `reply_to` like a success",
+        "`decode_failed`: the payload was fetched or received but couldn't be decoded, for any kind of task"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P10",
+        "status": "error",
+        "error": "the audio couldn't be decoded",
+        "error_type": "decode_failed",
+        "model_type": "recording",
+        "model_id": "7",
+        "task_name": "transcribe",
+        "model_name": "",
+        "worker_id": "worker-1",
+        "processing_ms": 1532,
+        "extra": []
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "model_type",
+          "recording"
+        ],
+        [
+          "model_id",
+          "7"
+        ],
+        [
+          "task_name",
+          "transcribe"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "decode_failed"
+        ],
+        [
+          "error",
+          "the audio couldn't be decoded"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "1532"
+        ]
+      ]
+    },
+    {
+      "name": "error-invalid_options",
+      "pins": [
+        "an error result echoes the task's identity and carries `worker_id` and `processing_ms`",
+        "`status=error`, `error` and an `error_type`, sent to `reply_to` like a success",
+        "`invalid_options`: a payload option is malformed"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P10",
+        "status": "error",
+        "error": "`hotwords` must be an array of strings",
+        "error_type": "invalid_options",
+        "model_type": "recording",
+        "model_id": "7",
+        "task_name": "transcribe",
+        "model_name": "",
+        "worker_id": "worker-1",
+        "processing_ms": 1532,
+        "extra": []
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "model_type",
+          "recording"
+        ],
+        [
+          "model_id",
+          "7"
+        ],
+        [
+          "task_name",
+          "transcribe"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "invalid_options"
+        ],
+        [
+          "error",
+          "`hotwords` must be an array of strings"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "1532"
+        ]
+      ]
+    },
+    {
+      "name": "error-diarize_failed",
+      "pins": [
+        "an error result echoes the task's identity and carries `worker_id` and `processing_ms`",
+        "`status=error`, `error` and an `error_type`, sent to `reply_to` like a success",
+        "`diarize_failed`: an audio task's speaker separation failed"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P10",
+        "status": "error",
+        "error": "diarization failed",
+        "error_type": "diarize_failed",
+        "model_type": "recording",
+        "model_id": "7",
+        "task_name": "transcribe",
+        "model_name": "",
+        "worker_id": "worker-1",
+        "processing_ms": 1532,
+        "extra": []
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "model_type",
+          "recording"
+        ],
+        [
+          "model_id",
+          "7"
+        ],
+        [
+          "task_name",
+          "transcribe"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "diarize_failed"
+        ],
+        [
+          "error",
+          "diarization failed"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "1532"
+        ]
+      ]
+    },
+    {
+      "name": "error-asr_failed",
+      "pins": [
+        "an error result echoes the task's identity and carries `worker_id` and `processing_ms`",
+        "`status=error`, `error` and an `error_type`, sent to `reply_to` like a success",
+        "`asr_failed`: an audio task's transcription failed"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P10",
+        "status": "error",
+        "error": "transcription failed",
+        "error_type": "asr_failed",
+        "model_type": "recording",
+        "model_id": "7",
+        "task_name": "transcribe",
+        "model_name": "",
+        "worker_id": "worker-1",
+        "processing_ms": 1532,
+        "extra": []
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "model_type",
+          "recording"
+        ],
+        [
+          "model_id",
+          "7"
+        ],
+        [
+          "task_name",
+          "transcribe"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "asr_failed"
+        ],
+        [
+          "error",
+          "transcription failed"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "1532"
+        ]
+      ]
+    },
+    {
+      "name": "error-result_too_large",
+      "pins": [
+        "an error result echoes the task's identity and carries `worker_id` and `processing_ms`",
+        "`status=error`, `error` and an `error_type`, sent to `reply_to` like a success",
+        "a result over the size limit becomes `result_too_large`"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P10",
+        "status": "error",
+        "error": "result is 70000000 bytes, over the limit of 67108864",
+        "error_type": "result_too_large",
+        "model_type": "recording",
+        "model_id": "7",
+        "task_name": "transcribe",
+        "model_name": "",
+        "worker_id": "worker-1",
+        "processing_ms": 1532,
+        "extra": []
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "model_type",
+          "recording"
+        ],
+        [
+          "model_id",
+          "7"
+        ],
+        [
+          "task_name",
+          "transcribe"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "result_too_large"
+        ],
+        [
+          "error",
+          "result is 70000000 bytes, over the limit of 67108864"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "1532"
+        ]
+      ]
+    },
+    {
+      "name": "error-max_deliveries_exceeded",
+      "pins": [
+        "an error result echoes the task's identity and carries `worker_id` and `processing_ms`",
+        "`status=error`, `error` and an `error_type`, sent to `reply_to` like a success",
+        "past the delivery limit the task gets this error instead of a run; the message is this crate's"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P10",
+        "status": "error",
+        "error": "delivered 4 times (max 3); earlier attempts died mid-task",
+        "error_type": "max_deliveries_exceeded",
+        "model_type": "recording",
+        "model_id": "7",
+        "task_name": "transcribe",
+        "model_name": "",
+        "worker_id": "worker-1",
+        "processing_ms": 1532,
+        "extra": []
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "model_type",
+          "recording"
+        ],
+        [
+          "model_id",
+          "7"
+        ],
+        [
+          "task_name",
+          "transcribe"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "max_deliveries_exceeded"
+        ],
+        [
+          "error",
+          "delivered 4 times (max 3); earlier attempts died mid-task"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "1532"
+        ]
+      ]
+    },
+    {
+      "name": "error-internal",
+      "pins": [
+        "an error result echoes the task's identity and carries `worker_id` and `processing_ms`",
+        "`status=error`, `error` and an `error_type`, sent to `reply_to` like a success",
+        "a handler that panics, or returns a reply the worker can't use, gets `internal`"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P10",
+        "status": "error",
+        "error": "the handler panicked: index out of bounds",
+        "error_type": "internal",
+        "model_type": "recording",
+        "model_id": "7",
+        "task_name": "transcribe",
+        "model_name": "",
+        "worker_id": "worker-1",
+        "processing_ms": 1532,
+        "extra": []
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P10"
+        ],
+        [
+          "model_type",
+          "recording"
+        ],
+        [
+          "model_id",
+          "7"
+        ],
+        [
+          "task_name",
+          "transcribe"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "internal"
+        ],
+        [
+          "error",
+          "the handler panicked: index out of bounds"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "1532"
+        ]
+      ]
+    },
+    {
+      "name": "error-model_unavailable",
+      "pins": [
+        "an error result echoes the task's identity and carries `worker_id` and `processing_ms`",
+        "`status=error`, `error` and an `error_type`, sent to `reply_to` like a success",
+        "`model_unavailable`: the worker serves the model but can't run it now",
+        "the error adds `unavailable_reason`, and `retry_after_s` when a retry may succeed"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P1A",
+        "status": "error",
+        "error": "the model is loading",
+        "error_type": "model_unavailable",
+        "model_type": "post",
+        "model_id": "42",
+        "task_name": "default",
+        "model_name": "example/text-model",
+        "worker_id": "worker-1",
+        "processing_ms": 0,
+        "extra": [
+          [
+            "unavailable_reason",
+            "loading"
+          ],
+          [
+            "retry_after_s",
+            "30"
+          ]
+        ]
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P1A"
+        ],
+        [
+          "model_type",
+          "post"
+        ],
+        [
+          "model_id",
+          "42"
+        ],
+        [
+          "task_name",
+          "default"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "model_unavailable"
+        ],
+        [
+          "error",
+          "the model is loading"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "0"
+        ],
+        [
+          "unavailable_reason",
+          "loading"
+        ],
+        [
+          "retry_after_s",
+          "30"
+        ]
+      ]
+    },
+    {
+      "name": "error-invalid_embed_role",
+      "pins": [
+        "an error result echoes the task's identity and carries `worker_id` and `processing_ms`",
+        "`status=error`, `error` and an `error_type`, sent to `reply_to` like a success",
+        "`invalid_embed_role`: `embed_role` is neither `query` nor `passage`"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P1B",
+        "status": "error",
+        "error": "`embed_role` is `document`; it must be `query` or `passage`",
+        "error_type": "invalid_embed_role",
+        "model_type": "post",
+        "model_id": "42",
+        "task_name": "default",
+        "model_name": "example/text-model",
+        "worker_id": "worker-1",
+        "processing_ms": 0,
+        "extra": []
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P1B"
+        ],
+        [
+          "model_type",
+          "post"
+        ],
+        [
+          "model_id",
+          "42"
+        ],
+        [
+          "task_name",
+          "default"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "invalid_embed_role"
+        ],
+        [
+          "error",
+          "`embed_role` is `document`; it must be `query` or `passage`"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "0"
+        ]
+      ]
+    },
+    {
+      "name": "error-invalid_task-missing-payload",
+      "pins": [
+        "an error result echoes the task's identity and carries `worker_id` and `processing_ms`",
+        "`status=error`, `error` and an `error_type`, sent to `reply_to` like a success",
+        "`invalid_task`: the kind's required payload is missing, as well as an envelope the worker can't read"
+      ],
+      "build": {
+        "task_id": "app_01JDV3XK6T9Q4M8R2B7C5N1P1C",
+        "status": "error",
+        "error": "no `text_data`",
+        "error_type": "invalid_task",
+        "model_type": "post",
+        "model_id": "42",
+        "task_name": "default",
+        "model_name": "example/text-model",
+        "worker_id": "worker-1",
+        "processing_ms": 0,
+        "extra": []
+      },
+      "fields": [
+        [
+          "task_id",
+          "app_01JDV3XK6T9Q4M8R2B7C5N1P1C"
+        ],
+        [
+          "model_type",
+          "post"
+        ],
+        [
+          "model_id",
+          "42"
+        ],
+        [
+          "task_name",
+          "default"
+        ],
+        [
+          "model_name",
+          "example/text-model"
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "invalid_task"
+        ],
+        [
+          "error",
+          "no `text_data`"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "0"
+        ]
+      ]
+    },
+    {
+      "name": "error-invalid_task-unknown-identity",
+      "pins": [
+        "an entry the worker can't read, answered because its `task_id` isn't empty: the id is carried exactly as sent, even outside the `task_id` rules",
+        "`model_type`, `model_id` and `task_name` the entry lacked, or had empty or over 256 bytes, are `unknown`; `model_name` is as sent, here empty",
+        "a reader accepts the result: it requires only a non-empty `task_id` and an exact `status`"
+      ],
+      "build": {
+        "task_id": "a b",
+        "status": "error",
+        "error": "the envelope has no `model_type` field",
+        "error_type": "invalid_task",
+        "model_type": "unknown",
+        "model_id": "unknown",
+        "task_name": "unknown",
+        "model_name": "",
+        "worker_id": "worker-1",
+        "processing_ms": 0,
+        "extra": []
+      },
+      "fields": [
+        [
+          "task_id",
+          "a b"
+        ],
+        [
+          "model_type",
+          "unknown"
+        ],
+        [
+          "model_id",
+          "unknown"
+        ],
+        [
+          "task_name",
+          "unknown"
+        ],
+        [
+          "model_name",
+          ""
+        ],
+        [
+          "status",
+          "error"
+        ],
+        [
+          "error_type",
+          "invalid_task"
+        ],
+        [
+          "error",
+          "the envelope has no `model_type` field"
+        ],
+        [
+          "worker_id",
+          "worker-1"
+        ],
+        [
+          "processing_ms",
+          "0"
+        ]
+      ]
+    }
+  ]
+}
