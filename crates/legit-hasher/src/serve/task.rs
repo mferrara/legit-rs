@@ -71,14 +71,14 @@ impl legit_streams::Handler for Handler {
         };
         // Every task counted as answered is timed, failures included...
         times.record(elapsed);
-        match &answer {
-            Ok(Answer { failed: true, .. }) | Err(_) => {
-                done.fetch_add(1, Ordering::Relaxed);
-                failed.fetch_add(1, Ordering::Relaxed);
-            }
-            Ok(_) => {
-                done.fetch_add(1, Ordering::Relaxed);
-            }
+        let is_failure = matches!(&answer, Ok(Answer { failed: true, .. }) | Err(_));
+        done.fetch_add(1, Ordering::Relaxed);
+        if is_failure {
+            failed.fetch_add(1, Ordering::Relaxed);
+        }
+        // Four numbers, as the stats file counts the task, and only when the events file asks...
+        if let Some(events) = &counters.events {
+            events.record(self.lane == Lane::Fast, is_failure, elapsed);
         }
         answer.map(|answer| answer.reply)
     }

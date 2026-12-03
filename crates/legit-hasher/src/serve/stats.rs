@@ -487,10 +487,6 @@ fn unix_seconds(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
-pub(crate) fn now_unix_seconds() -> u64 {
-    unix_seconds(SystemTime::now())
-}
-
 /// Where `serve --stats-file` writes, and what it remembers between writes: the sample of the last
 /// document written, the samples since whose documents weren't, the task stream whose backlog it
 /// reads, and the last failure it logged.
@@ -551,28 +547,10 @@ impl StatsFile {
     /// assert!(StatsFile::new("/no/such/directory/stats.json").is_err());
     /// ```
     pub fn new(path: impl AsRef<Path>) -> io::Result<Self> {
-        let path = path.as_ref();
-        let Some(name) = path.file_name() else {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"));
-        };
-        let directory = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
-        if !directory.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "the directory it would be in doesn't exist",
-            ));
-        }
-        if path.is_dir() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the path is a directory"));
-        }
-        let mut temporary = name.to_os_string();
-        temporary.push(".tmp");
+        let (path, temporary) = beside(path.as_ref())?;
         Ok(Self {
-            path: path.to_path_buf(),
-            temporary: directory.join(temporary),
+            path,
+            temporary,
             previous: None,
             unwritten: None,
             backlog: None,
@@ -640,8 +618,32 @@ impl StatsFile {
     }
 }
 
+/// `path` and the temporary file beside it, its name plus `.tmp` in the same directory: the
+/// errors of [`StatsFile::new`] when the directory doesn't exist or `path` names no file.
+pub(super) fn beside(path: &Path) -> io::Result<(PathBuf, PathBuf)> {
+    let Some(name) = path.file_name() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"));
+    };
+    let directory = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    if !directory.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the directory it would be in doesn't exist",
+        ));
+    }
+    if path.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "the path is a directory"));
+    }
+    let mut temporary = name.to_os_string();
+    temporary.push(".tmp");
+    Ok((path.to_path_buf(), directory.join(temporary)))
+}
+
 /// Write `bytes` to `temporary` and rename it over `path`, removing `temporary` on a failure.
-fn replace(temporary: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn replace(temporary: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let written = (|| {
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(true);

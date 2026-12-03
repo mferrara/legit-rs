@@ -1,14 +1,17 @@
 //! `legit-hasher serve`: the command-line front of [`legit_hasher::serve`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use legit_hasher::Settings;
 use legit_hasher::serve::{
-    self, BACKLOG_TIMEOUT, DEFAULT_HEARTBEAT, FetchPolicy, ServeConfig, Server, StatsFile, StatsState,
+    self, BACKLOG_TIMEOUT, DEFAULT_EVENTS_INTERVAL, DEFAULT_EVENTS_MAX, DEFAULT_HEARTBEAT, Events, EventsFile,
+    FetchPolicy, MAX_EVENTS_INTERVAL, MAX_EVENTS_MAX, MIN_EVENTS_INTERVAL, ServeConfig, Server, StatsFile, StatsState,
 };
 use legit_streams::{RedisStreams, Streams};
 
@@ -35,6 +38,9 @@ struct Arguments {
     shutdown_grace: Duration,
     heartbeat: Duration,
     stats_file: Option<PathBuf>,
+    events_file: Option<PathBuf>,
+    events_interval: Option<Duration>,
+    events_max: Option<usize>,
     settings: Settings,
 }
 
@@ -55,6 +61,7 @@ pub(crate) fn serve(rest: &[String]) -> Result<ExitCode, Usage> {
         .as_ref()
         .map(|path| StatsFile::new(path).map_err(|error| Usage(format!("`--stats-file {}`: {error}", path.display()))))
         .transpose()?;
+    let events_file = events_file(&arguments, stats_file.as_ref())?;
     let url = arguments
         .redis
         .clone()
@@ -105,12 +112,39 @@ pub(crate) fn serve(rest: &[String]) -> Result<ExitCode, Usage> {
     });
     let streams: Arc<dyn Streams> = Arc::new(streams);
     let consumer = config.worker.consumer.clone();
-    let server = match Server::start(config, streams, None) {
+    let started = match &events_file {
+        Some(_) => Server::start_with_events(
+            config,
+            streams,
+            None,
+            arguments.events_max.unwrap_or(DEFAULT_EVENTS_MAX),
+        ),
+        None => Server::start(config, streams, None),
+    };
+    let server = match started {
         Ok(server) => server,
         Err(error) => {
             tracing::error!(error = %error, "The hashing worker couldn't start");
             return Ok(ExitCode::from(2));
         }
+    };
+    let events_writer = match (events_file, server.events()) {
+        (Some(file), Some(events)) => {
+            match EventsWriter::spawn(
+                file,
+                events,
+                arguments.events_interval.unwrap_or(DEFAULT_EVENTS_INTERVAL),
+            ) {
+                Ok(writer) => Some(writer),
+                Err(error) => {
+                    tracing::error!(error = %error, "The events file's writer couldn't start");
+                    server.stop();
+                    let _ = server.join();
+                    return Ok(ExitCode::from(2));
+                }
+            }
+        }
+        _ => None,
     };
     let meter = server.meter();
     // A failed write is logged by the file itself, and never stops the worker...
@@ -137,6 +171,9 @@ pub(crate) fn serve(rest: &[String]) -> Result<ExitCode, Usage> {
     heartbeat(&server, &consumer, "stopping");
     let joined = server.join();
     write_stats(StatsState::Stopped);
+    if let Some(writer) = events_writer {
+        writer.finish();
+    }
     match joined {
         Ok(_) if asked => Ok(ExitCode::SUCCESS),
         Ok(_) => Ok(ExitCode::from(2)),
@@ -145,6 +182,117 @@ pub(crate) fn serve(rest: &[String]) -> Result<ExitCode, Usage> {
             Ok(ExitCode::from(2))
         }
     }
+}
+
+/// The events file `--events-file` names, checked as the stats file is, or `None` without it, when
+/// `--events-interval` and `--events-max` are refused.
+fn events_file(arguments: &Arguments, stats_file: Option<&StatsFile>) -> Result<Option<EventsFile>, Usage> {
+    let Some(path) = &arguments.events_file else {
+        return match (arguments.events_interval, arguments.events_max) {
+            (None, None) => Ok(None),
+            (Some(_), _) => Err(Usage("`--events-interval` goes with `--events-file`".to_owned())),
+            (None, Some(_)) => Err(Usage("`--events-max` goes with `--events-file`".to_owned())),
+        };
+    };
+    let file = EventsFile::new(path).map_err(|error| Usage(format!("`--events-file {}`: {error}", path.display())))?;
+    if let Some(stats_file) = stats_file {
+        let (stats, events) = (stats_file.path(), file.path());
+        if same_file(stats, events) {
+            return Err(Usage(
+                "`--events-file` and `--stats-file` name the same file; give each its own".to_owned(),
+            ));
+        }
+        // Each file is written beside itself, to its name plus `.tmp`, then renamed over it...
+        for (path, other, flag) in [(events, stats, "--stats-file"), (stats, events, "--events-file")] {
+            if same_file(path, &temporary(other)) {
+                return Err(Usage(format!(
+                    "`{}` is the temporary file `{flag}` is written through; give it another name",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(Some(file))
+}
+
+/// The temporary file a stats or events file at `path` is written to before it's renamed over it:
+/// its name plus `.tmp`, in the same directory.
+fn temporary(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".tmp");
+    PathBuf::from(name)
+}
+
+/// Whether two paths, whose directories exist, name the same file: the same name in the same
+/// directory once links are followed, or two names of one file that exists.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let resolve = |path: &Path| {
+        std::fs::canonicalize(path).ok().or_else(|| {
+            let directory = path.parent().filter(|parent| !parent.as_os_str().is_empty());
+            let directory = std::fs::canonicalize(directory.unwrap_or(Path::new("."))).ok()?;
+            Some(directory.join(path.file_name()?))
+        })
+    };
+    a == b || resolve(a).is_some_and(|a| resolve(b).is_some_and(|b| a == b))
+}
+
+/// The thread that writes the events file every interval, never one a task runs on.
+struct EventsWriter {
+    stop: mpsc::Sender<()>,
+    thread: JoinHandle<EventsFile>,
+    events: Events,
+}
+
+impl EventsWriter {
+    /// Write the first document, then one every `interval` that answered a task.
+    fn spawn(mut file: EventsFile, events: Events, interval: Duration) -> std::io::Result<Self> {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let handle = events.clone();
+        let thread = std::thread::Builder::new()
+            .name("legit-hasher-events".to_owned())
+            .spawn(move || {
+                // A failed write is logged by the file itself, and never stops the worker...
+                let _ = file.write(&handle, StatsState::Running);
+                let mut next = Instant::now() + interval;
+                while let Err(RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(next.saturating_duration_since(Instant::now()))
+                {
+                    let _ = file.write(&handle, StatsState::Running);
+                    // Each interval starts where the last ended, unless a write outlasted it...
+                    next += interval;
+                    let now = Instant::now();
+                    if next < now {
+                        next = now + interval;
+                    }
+                }
+                file
+            })?;
+        Ok(Self { stop, thread, events })
+    }
+
+    /// Stop the thread and write the last document, with whatever is buffered.
+    fn finish(self) {
+        drop(self.stop);
+        if let Ok(mut file) = self.thread.join() {
+            let _ = file.write(&self.events, StatsState::Stopped);
+        }
+    }
+}
+
+/// `--events-interval`: seconds, a decimal from 0.2 to 60.
+fn interval(flag: &str, text: &str) -> Result<Duration, Usage> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|seconds| seconds.is_finite())
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .filter(|interval| (MIN_EVENTS_INTERVAL..=MAX_EVENTS_INTERVAL).contains(interval))
+        .ok_or_else(|| {
+            Usage(format!(
+                "`{flag}` takes seconds from {} to {}, such as 0.5, not `{text}`",
+                MIN_EVENTS_INTERVAL.as_secs_f64(),
+                MAX_EVENTS_INTERVAL.as_secs_f64()
+            ))
+        })
 }
 
 /// One heartbeat line on standard error.
@@ -199,6 +347,9 @@ fn parse(rest: &[String]) -> Result<Arguments, Usage> {
         shutdown_grace: Duration::from_secs(30),
         heartbeat: DEFAULT_HEARTBEAT,
         stats_file: None,
+        events_file: None,
+        events_interval: None,
+        events_max: None,
         settings: ServeConfig::new("", 0).settings,
     };
     let mut iter = rest.iter();
@@ -245,6 +396,18 @@ fn parse(rest: &[String]) -> Result<Arguments, Usage> {
             "--shutdown-grace" => arguments.shutdown_grace = seconds(value()?)?,
             "--heartbeat" => arguments.heartbeat = seconds(value()?)?,
             "--stats-file" => arguments.stats_file = Some(PathBuf::from(value()?)),
+            "--events-file" => arguments.events_file = Some(PathBuf::from(value()?)),
+            "--events-interval" => arguments.events_interval = Some(interval(flag, &value()?)?),
+            "--events-max" => {
+                let text = value()?;
+                let max: usize = number(flag, &text, 1)?;
+                if max > MAX_EVENTS_MAX {
+                    return Err(Usage(format!(
+                        "`{flag}` takes a whole number from 1 to {MAX_EVENTS_MAX}, not `{text}`"
+                    )));
+                }
+                arguments.events_max = Some(max);
+            }
             "--timings" => arguments.settings.timings = true,
             "--max-pixels" => arguments.settings.max_pixels = Some(number(flag, &value()?, 1)?),
             "--max-text-bytes" => arguments.settings.max_text_bytes = Some(number(flag, &value()?, 0)?),
