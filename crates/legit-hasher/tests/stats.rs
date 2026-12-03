@@ -304,6 +304,10 @@ fn fast_is_null_without_a_fast_lane() {
 fn the_backlog_is_the_task_streams_and_null_when_it_cant_be_read() {
     let streams = MemoryStreams::new();
     let shared: Arc<dyn Streams> = Arc::new(streams.clone());
+    // The worker creates its group as it starts; created first, a write right after can read it.
+    streams
+        .xgroup_create("hash_tasks", "hash_workers")
+        .expect("the group is created");
     let server = Server::start(config(), Arc::clone(&shared), None).expect("the server starts");
     let meter = server.meter();
     let scratch = Scratch::new("stats-backlog");
@@ -416,6 +420,10 @@ fn a_write_replaces_the_file_whole_and_leaves_no_temporary_file_even_when_it_fai
 fn a_reader_never_sees_anything_but_a_whole_document() {
     let streams = MemoryStreams::new();
     let shared: Arc<dyn Streams> = Arc::new(streams.clone());
+    // The worker creates its group as it starts; created first, a write right after can read it.
+    streams
+        .xgroup_create("hash_tasks", "hash_workers")
+        .expect("the group is created");
     let server = Server::start(config(), Arc::clone(&shared), None).expect("the server starts");
     let meter = server.meter();
     server.stop();

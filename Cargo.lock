@@ -400,7 +400,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "legit-hasher"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "image",
  "legit-hasher",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "legit-streams"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "redis",
  "serde_json",
@@ -516,9 +516,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "png"

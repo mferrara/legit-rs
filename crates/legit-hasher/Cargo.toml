@@ -1,13 +1,14 @@
 [package]
 name = "legit-hasher"
 description = "Every legit-hashes definition, images and text, for callers in any language: a command-line runner over JSON lines with resumable batches, and with the `serve` feature a worker that takes hashing tasks from Redis Streams"
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
 documentation = "https://docs.rs/legit-hasher"
+homepage = "https://legitphp.com/crates/legit-hasher"
 keywords = ["perceptual-hash", "pdq", "minhash", "json-lines", "cli"]
 categories = ["command-line-utilities", "multimedia::images", "text-processing"]
 # The tests are grouped into one binary.
