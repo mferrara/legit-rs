@@ -88,6 +88,10 @@ kind `hash`.
 A kind never uses a task stream name that begins with `results:` or `dead:`: this crate's
 workers, fast workers, producers and fast callers refuse one with `Error::InvalidConfig`.
 
+An operator that sets a task aside may answer it with a `max_deliveries_exceeded` error result,
+written after the task has left the live stream, so its producer isn't left waiting. A reader must
+not rely on it: a task set aside can also go unanswered, as a task can be answered twice.
+
 **Streams and groups.** An application adds each task to a task stream with `XADD`. Workers read
 it through one consumer group, each under its own consumer name, so each task goes to one worker.
 Redis keeps every delivered, unacknowledged entry in the group's *pending list*, with the consumer
@@ -583,7 +587,7 @@ reader sees in `error_type`:
 | `decode_failed` | The payload was fetched or received but couldn't be decoded, for any kind of task |
 | `diarize_failed`, `asr_failed` | A stage of an audio task failed |
 | `result_too_large` | The handler's reply is over the worker's limits (the worker sets it) |
-| `max_deliveries_exceeded` | Delivered more than the limit (the worker sets it) |
+| `max_deliveries_exceeded` | Delivered more than the limit (the worker sets it), or set aside by whoever operates the Redis instance, who may write this result too; its `error` text says which |
 | `invalid_task` | The envelope couldn't be read (the worker sets it), or the kind's required payload is missing (the handler sets it) |
 | `unsupported_version` | The task's `v` is present and isn't `1` (the worker sets it) |
 | `internal` | The handler panicked or returned an unusable reply, such as an error type that isn't lowercase snake case, or a fast task was abandoned or couldn't be started (the worker sets it) |

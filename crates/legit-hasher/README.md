@@ -66,7 +66,7 @@ echo '{"id": "cat", "path": "cat.jpg", "options": {"format": 1, "definitions": [
 ```
 
 ```json
-{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.1","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
+{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.2","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
 ```
 
 Store each `value` as it is: it names its definition and parses back with `legit-hashes`. (Long
@@ -191,7 +191,7 @@ Each entry of `hashes` is one of:
 A complete error line:
 
 ```json
-{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.1","hashes":"0.2.1","decoder":"image 0.25.10"}}
+{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.2","hashes":"0.2.1","decoder":"image 0.25.10"}}
 ```
 
 ### Damaged files
@@ -326,7 +326,7 @@ go on.
 ```json
 {
   "format": 1,
-  "runner": {"name": "legit-hasher", "version": "0.1.1", "hashes": "0.2.1", "decoder": "image 0.25.10"},
+  "runner": {"name": "legit-hasher", "version": "0.1.2", "hashes": "0.2.1", "decoder": "image 0.25.10"},
   "definitions": [
     {"id": "pdq-v1", "input": "rgba", "bits": 256, "returns": ["value", "quality", "chunk_keys"], "parameters": ["chunk_keys"]},
     {"id": "minhash-v1", "input": "text", "values": 128, "returns": ["value", "empty", "band_keys"], "parameters": ["shingle", "tokens", "band_keys"]}
@@ -561,7 +561,7 @@ The result is a flat map: `task_id` `app_1`, `status` `success`, the echoed `mod
 `model_id`, `task_name` and `model_name`, `worker_id`, `processing_ms`, and `result`:
 
 ```json
-{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.1","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
+{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.2","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
 ```
 
 `legit-streams`' `producer` example sends tasks of this kind from Rust too.
@@ -914,7 +914,7 @@ read, such as a metrics agent or a status page, without parsing the log. Without
 is written.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.1","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":1203,"pending":64}}
+{"format":1,"program":"legit-hasher","version":"0.1.2","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":1203,"pending":64}}
 ```
 
 Every count is since the worker started.
@@ -1106,6 +1106,10 @@ connection by scheme, host, port and user, and takes back only one whose respons
 end. No test reaches another machine.
 
 ## Changes
+
+### 0.1.2
+
+Documentation only: the crate's `homepage`, and a rustdoc example made deterministic. No behaviour changed.
 
 ### 0.1.1
 

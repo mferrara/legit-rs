@@ -509,6 +509,8 @@ pub(crate) fn now_unix_seconds() -> u64 {
 /// use legit_streams::{MemoryStreams, Streams};
 ///
 /// let streams: Arc<dyn Streams> = Arc::new(MemoryStreams::new());
+/// // The worker creates its group as it starts; created here, the first write can read it.
+/// streams.xgroup_create("hash_tasks", "hash_workers")?;
 /// let server = Server::start(ServeConfig::new("hasher-1", 7), Arc::clone(&streams), None)?;
 /// let path = std::env::temp_dir().join(format!("legit-hasher-doc-{}.json", std::process::id()));
 /// let mut file = StatsFile::new(&path)?.with_backlog(streams, "hash_tasks", "hash_workers");
