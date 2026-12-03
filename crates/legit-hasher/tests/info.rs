@@ -158,3 +158,24 @@ fn the_reported_releases_are_the_ones_the_lock_file_pins() {
     assert_eq!(reported["hashes"], hashes[0]);
     assert_eq!(reported["decoder"], format!("image {}", image[0]));
 }
+
+#[test]
+fn info_help_prints_the_help_and_exits_0() {
+    let help = crate::support::run(&["help"], b"");
+    assert_eq!(help.status.code(), Some(0));
+    for flag in ["--help", "-h"] {
+        let run = crate::support::run(&["info", flag], b"");
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "info {flag}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(run.stdout, help.stdout, "info {flag} prints the help");
+        assert!(
+            run.stderr.is_empty(),
+            "info {flag}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}

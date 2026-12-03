@@ -451,6 +451,37 @@ fn a_result_over_the_limits_becomes_result_too_large_and_keeps_the_echo() {
 }
 
 #[test]
+fn a_handlers_error_over_the_limits_keeps_its_code_and_drops_what_it_echoes() {
+    let (h, streams) = support::memory();
+    // Within the worker's limits as a task, over them once its echo is in an error result...
+    let task = Task::builder("app", "post", "9")
+        .task_id("app_echo")
+        .field("metadata", "m".repeat(3_900))
+        .build()
+        .expect("task");
+    h.send(&task);
+    let config = WorkerConfig {
+        limits: Limits {
+            max_entry_bytes: 4_096,
+            ..Limits::default()
+        },
+        ..h.config("worker-1")
+    };
+    let running = h.spawn(config, |_: &Task, _: &Context| {
+        Err(Failure::new("invalid_options", "refused").field("result", "x".repeat(200)))
+    });
+    h.eventually("the result", || {
+        streams.xlen(&h.results_stream()).unwrap_or_default() == 1
+    });
+    h.stop(running);
+    let result = &h.results()[0];
+    assert_eq!(result.error_type(), Some("invalid_options"), "{result:?}");
+    assert_eq!(result.error(), Some("refused"));
+    assert_eq!(result.get("metadata"), None, "the echo that didn't fit is dropped");
+    assert_eq!(result.model_id(), Some("9"));
+}
+
+#[test]
 fn a_reply_that_sets_an_envelope_field_becomes_an_internal_error() {
     let (h, streams) = support::memory();
     h.send(

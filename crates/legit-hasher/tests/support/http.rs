@@ -10,6 +10,7 @@
 //! `/redirect-endless/<name>`, a redirect whose own body never ends; `/expired`, `/missing`,
 //! `/broken`; `/declared-big`; `/endless`; `/stall-headers` and `/stall-body/<name>`;
 //! `/slow/<ms>/<name>`, the file after a wait of that many milliseconds;
+//! `/gate/<gate>/<name>`, the file once [`HttpServer::open`] has opened that gate;
 //! `/cookie/<name>`, the file with a `Set-Cookie`; `/early-redirect/<name>`, a `103 Early Hints`
 //! head and then a redirect with no body to the file, in one write, and
 //! `/early-redirect-split/<name>`, the same in pieces that split both status lines and the end of
@@ -35,6 +36,9 @@ struct State {
     /// Whether the stalled routes may finish.
     released: Mutex<bool>,
     release: Condvar,
+    /// The gates opened, for `/gate/<gate>/<name>`.
+    gates: Mutex<std::collections::BTreeSet<String>>,
+    opened: Condvar,
     /// Keep a connection open after a reply that ends, for the next request.
     keep_alive: bool,
     /// Connections accepted, and connections ended.
@@ -140,11 +144,29 @@ impl HttpServer {
         self.state.endless_sent.load(Ordering::SeqCst)
     }
 
+    /// Let the requests waiting at `/gate/<gate>/...` have their file.
+    pub fn open(&self, gate: &str) {
+        self.state
+            .gates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(gate.to_owned());
+        self.state.opened.notify_all();
+    }
+
     /// Let the stalled routes finish.
     pub fn release(&self) {
         *self.state.released.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.state.release.notify_all();
     }
+}
+
+/// Wait until `gate` is opened, or 30 s.
+fn wait_for_gate(state: &State, gate: &str) {
+    let gates = state.gates.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = state
+        .opened
+        .wait_timeout_while(gates, Duration::from_secs(30), |gates| !gates.contains(gate));
 }
 
 /// Wait until the stalled routes are released, or 30 s.
@@ -289,6 +311,13 @@ fn answer(stream: &mut TcpStream, state: &State, port: u16, connection: u64, hea
         }
         ["slow", ms, name] => {
             std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
+            match state.files.get(*name) {
+                Some(bytes) => reply(stream, "200 OK", "Content-Type: image/png\r\n", bytes),
+                None => reply(stream, "404 Not Found", "", b"not found"),
+            }
+        }
+        ["gate", gate, name] => {
+            wait_for_gate(state, gate);
             match state.files.get(*name) {
                 Some(bytes) => reply(stream, "200 OK", "Content-Type: image/png\r\n", bytes),
                 None => reply(stream, "404 Not Found", "", b"not found"),

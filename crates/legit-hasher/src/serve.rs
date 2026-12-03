@@ -51,6 +51,8 @@
 mod connect;
 mod events;
 mod fetch;
+#[cfg(unix)]
+mod socket;
 mod stats;
 mod task;
 
@@ -75,6 +77,11 @@ pub(crate) use fetch::url_host;
 pub use fetch::{
     DEFAULT_CONNECT_RETRIES, DEFAULT_CONNECT_TIMEOUT, DEFAULT_FETCH_TIMEOUT, DEFAULT_IDLE_CONNECTIONS,
     DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_REDIRECTS, DEFAULT_USER_AGENT, FetchError, FetchPolicy, Fetched, Fetcher, redact,
+};
+#[cfg(unix)]
+pub use socket::{
+    EventsSocket, KIND_IMAGE, KIND_OTHER, KIND_TEXT, MAX_DATAGRAM_BYTES, SOCKET_FORMAT, SocketEvent, SocketTask,
+    socket_datagram,
 };
 pub use stats::{BACKLOG_TIMEOUT, Meter, STATS_FORMAT, Sample, StatsFile, StatsState, Times, stats_document};
 
@@ -209,6 +216,9 @@ pub(crate) struct Counters {
     definitions: stats::DefinitionCounts,
     /// Each answered task, both lanes, when the server records them for the events file.
     events: Option<Arc<events::Buffer>>,
+    /// The sender of a datagram when each task starts and finishes, when the server has one.
+    #[cfg(unix)]
+    socket: Option<Arc<socket::EventsSocket>>,
 }
 
 /// A snapshot of a [`Server`]'s counts, as its heartbeat line reports them.
@@ -249,6 +259,8 @@ pub struct Server {
     /// Closes the fetcher's idle connections once the idle timeout passes with no fetch.
     sweeper: Sweeper,
     events: Option<Events>,
+    #[cfg(unix)]
+    socket: Option<Arc<socket::EventsSocket>>,
 }
 
 /// The thread that closes idle connections, and the way to stop it: dropping the sender.
@@ -316,7 +328,14 @@ impl Server {
     /// [`legit_streams::Error::Thread`] when a worker's thread can't be started. A server that
     /// can't reach Redis starts, and its workers stop with the error: see [`Server::join`].
     pub fn start(config: ServeConfig, streams: Arc<dyn Streams>, clock: Option<Clock>) -> legit_streams::Result<Self> {
-        Self::start_inner(config, streams, clock, None)
+        Self::start_inner(
+            config,
+            streams,
+            clock,
+            None,
+            #[cfg(unix)]
+            None,
+        )
     }
 
     /// Start the workers as [`Server::start`] does, and remember each task they answer, on both
@@ -338,7 +357,57 @@ impl Server {
                 "the events kept an interval are 1 to {MAX_EVENTS_MAX}, not {events_max}"
             )));
         }
-        Self::start_inner(config, streams, clock, Some(events_max))
+        Self::start_inner(
+            config,
+            streams,
+            clock,
+            Some(events_max),
+            #[cfg(unix)]
+            None,
+        )
+    }
+
+    /// Start the workers as [`Server::start`] does, or as [`Server::start_with_events`] does when
+    /// `events_max` is given, and send a datagram through `socket` when each task, on either lane,
+    /// reaches its handler and when its reply is ready: see [`EventsSocket`]. The socket is timed
+    /// from the server's start. See [`Server::events_socket`].
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use legit_hasher::serve::{EventsSocket, ServeConfig, Server};
+    /// use legit_streams::{MemoryStreams, Streams};
+    ///
+    /// let streams: Arc<dyn Streams> = Arc::new(MemoryStreams::new());
+    /// let socket = EventsSocket::new(std::env::temp_dir().join("no-reader-here.sock"))?;
+    /// let server = Server::start_with_events_socket(ServeConfig::new("hasher-1", 7), streams, None, None, socket)?;
+    /// let socket = server.events_socket().expect("sending");
+    /// assert_eq!((socket.sent(), socket.dropped()), (0, 0));
+    /// assert_eq!(socket.started_at(), server.meter().sample().started_at);
+    /// server.stop();
+    /// server.join()?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Server::start_with_events`] when `events_max` is given, else those of
+    /// [`Server::start`].
+    #[cfg(unix)]
+    pub fn start_with_events_socket(
+        config: ServeConfig,
+        streams: Arc<dyn Streams>,
+        clock: Option<Clock>,
+        events_max: Option<usize>,
+        socket: EventsSocket,
+    ) -> legit_streams::Result<Self> {
+        if let Some(events_max) = events_max
+            && !(1..=MAX_EVENTS_MAX).contains(&events_max)
+        {
+            return Err(legit_streams::Error::InvalidConfig(format!(
+                "the events kept an interval are 1 to {MAX_EVENTS_MAX}, not {events_max}"
+            )));
+        }
+        Self::start_inner(config, streams, clock, events_max, Some(socket))
     }
 
     fn start_inner(
@@ -346,13 +415,22 @@ impl Server {
         streams: Arc<dyn Streams>,
         clock: Option<Clock>,
         events_max: Option<usize>,
+        #[cfg(unix)] socket: Option<EventsSocket>,
     ) -> legit_streams::Result<Self> {
         // The start, on both clocks, before any task can be answered...
         let started = Instant::now();
-        let (started_ms, started_at) = events::unix_ms_and_seconds(SystemTime::now());
+        let wall = SystemTime::now();
+        let (started_ms, started_at) = events::unix_ms_and_seconds(wall);
         let buffer = events_max.map(|max| Arc::new(events::Buffer::new(started, max)));
+        #[cfg(unix)]
+        let socket = socket.map(|socket| {
+            let fast_jobs = config.fast.as_ref().map_or(0, |fast| fast.concurrency);
+            Arc::new(socket.for_server(started, wall, config.worker.concurrency, fast_jobs))
+        });
         let counters = Arc::new(Counters {
             events: buffer.clone(),
+            #[cfg(unix)]
+            socket: socket.clone(),
             ..Counters::default()
         });
         let mut fetch = config.fetch;
@@ -427,6 +505,8 @@ impl Server {
                 started_at,
                 started_ms,
             }),
+            #[cfg(unix)]
+            socket,
         })
     }
 
@@ -464,6 +544,14 @@ impl Server {
     #[must_use]
     pub fn events(&self) -> Option<Events> {
         self.events.clone()
+    }
+
+    /// The sender of the events socket, for its counts: `None` unless the server was started with
+    /// [`Server::start_with_events_socket`], in which case no socket is opened and nothing is sent.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn events_socket(&self) -> Option<Arc<EventsSocket>> {
+        self.socket.clone()
     }
 
     /// Ask both workers to stop: they take no new task, and the fast worker answers what it has

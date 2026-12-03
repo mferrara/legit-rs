@@ -46,6 +46,12 @@ impl Handler {
 impl legit_streams::Handler for Handler {
     fn handle(&self, task: &Task, context: &Context) -> Result<Reply, Failure> {
         let counters = &self.shared.counters;
+        // The start, before anything else; dropped by a panic, it sends the finish as a failure...
+        #[cfg(unix)]
+        let event = counters
+            .socket
+            .as_deref()
+            .map(|socket| socket.begin(self.lane == Lane::Fast, super::socket::task_kind(task)));
         if self.lane == Lane::Bulk {
             counters.in_flight.fetch_add(1, Ordering::Relaxed);
         }
@@ -80,6 +86,11 @@ impl legit_streams::Handler for Handler {
         if let Some(events) = &counters.events {
             events.record(self.lane == Lane::Fast, is_failure, elapsed);
         }
+        // ...and the finish once the reply is ready, counted as the stats file counts it.
+        #[cfg(unix)]
+        if let Some(event) = event {
+            event.finish(!is_failure, elapsed);
+        }
         answer.map(|answer| answer.reply)
     }
 }
@@ -98,6 +109,9 @@ fn present<'a>(task: &'a Task, name: &str) -> Option<&'a str> {
 
 impl Handler {
     fn answer(&self, task: &Task, context: &Context) -> Result<Answer, Failure> {
+        // The unit tests' way to make a handler panic; no build but theirs has it.
+        #[cfg(test)]
+        assert!(task.get("panic_in_test").is_none(), "a handler panics, as a test asked");
         let model = task.model_name();
         if !model.is_empty() && model != MODEL_NAME {
             return Err(Failure::new(

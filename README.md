@@ -9,6 +9,7 @@ This is not an official Laravel project.
 
 | Crate | What it does | Docs |
 | --- | --- | --- |
+| [`legit-hamming`](crates/legit-hamming/README.md) | Exact Hamming radius search over 64-bit and 256-bit hashes in memory, as a library and as a search service on the command line and on Redis Streams. | [docs.rs](https://docs.rs/legit-hamming) |
 | [`legit-hasher`](crates/legit-hasher/README.md) | Every `legit-hashes` definition for callers in any language: a command-line runner over JSON lines, and a worker that takes hashing tasks from Redis Streams. | [docs.rs](https://docs.rs/legit-hasher) |
 | [`legit-hashes`](crates/legit-hashes/README.md) | Similarity hashes for images and text, with versioned, frozen definitions. | [docs.rs](https://docs.rs/legit-hashes) |
 | [`legit-streams`](crates/legit-streams/README.md) | A work contract over Redis Streams: task and result envelopes, a worker with leases and reclaim, a producer, a result reader and a fast request-and-reply lane. | [docs.rs](https://docs.rs/legit-streams) |

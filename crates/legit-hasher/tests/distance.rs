@@ -137,3 +137,24 @@ fn an_existing_output_is_refused_and_kept() {
     assert_eq!(written.status.code(), Some(0));
     assert_eq!(json_lines(&std::fs::read(&output).expect("read"))[0]["distance"], 0);
 }
+
+#[test]
+fn distance_help_prints_the_help_and_exits_0() {
+    let help = crate::support::run(&["help"], b"");
+    assert_eq!(help.status.code(), Some(0));
+    for flag in ["--help", "-h"] {
+        let run = crate::support::run(&["distance", flag], b"");
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "distance {flag}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(run.stdout, help.stdout, "distance {flag} prints the help");
+        assert!(
+            run.stderr.is_empty(),
+            "distance {flag}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}

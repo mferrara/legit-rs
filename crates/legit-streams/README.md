@@ -148,9 +148,11 @@ alone is no reason to refuse a task. A result's `model_name` is never replaced: 
 it is the name the task asked for, which may be empty. The code stays `invalid_task` even when the
 fields the result echoes are over the worker's limits: optional echoes such as `metadata` are
 dropped and the three above become `unknown`, while `model_name` is kept as the task asked; it is
-emptied only when it alone is too large to carry. A handler's result over the limits becomes a
-`result_too_large` error; when even that doesn't fit, it's cut to its identity and error, with each
-echo over 1,024 bytes written as `unknown` and a `model_name` over 1,024 bytes emptied.
+emptied only when it alone is too large to carry. A handler's error is kept the same way, its code
+and message, its fields and echoes dropped as they must be. A handler's successful result over the
+limits becomes a `result_too_large` error; when even that doesn't fit, it's cut to its identity and
+error, with each echo over 1,024 bytes written as `unknown` and a `model_name` over 1,024 bytes
+emptied.
 
 **Reserved field names.** Names starting with `_` are reserved for whoever operates the Redis
 instance, and `requeue_count` and `requeued_at` for workers that put a task back. A producer
@@ -586,8 +588,8 @@ reader sees in `error_type`:
 | `download_failed`, `url_expired` | A payload given by reference couldn't be fetched; `url_expired` when the URL's credential was refused |
 | `decode_failed` | The payload was fetched or received but couldn't be decoded, for any kind of task |
 | `diarize_failed`, `asr_failed` | A stage of an audio task failed |
-| `result_too_large` | The handler's reply is over the worker's limits (the worker sets it) |
-| `max_deliveries_exceeded` | Delivered more than the limit (the worker sets it), or set aside by whoever operates the Redis instance, who may write this result too; its `error` text says which |
+| `result_too_large` | The handler's successful reply is over the worker's limits (the worker sets it). A handler's error over them keeps its own code, its echoes and fields dropped as a refusal's are |
+| `max_deliveries_exceeded` | Delivered more than the limit (the worker sets it), or set aside by whoever operates the Redis instance, who may write this result too; its `error` text should say which |
 | `invalid_task` | The envelope couldn't be read (the worker sets it), or the kind's required payload is missing (the handler sets it) |
 | `unsupported_version` | The task's `v` is present and isn't `1` (the worker sets it) |
 | `internal` | The handler panicked or returned an unusable reply, such as an error type that isn't lowercase snake case, or a fast task was abandoned or couldn't be started (the worker sets it) |
@@ -672,6 +674,27 @@ that answers at once took a median of about 0.2 ms and under 0.5 ms at the 99th 
 10,000 calls; a round trip measures the client, the server and the machine together, so expect
 other numbers elsewhere. The double always knows a group's lag, where a
 server answers nil once entries the group hasn't read have been deleted.
+
+## Changes
+
+### 0.1.3
+
+A handler's own error result over the worker's limits now keeps its `error_type`, with its echoes
+and fields dropped as a refusal's are; only a successful reply over the limits becomes
+`result_too_large`. A reader that used to see `result_too_large` for an oversized error now sees the
+handler's own code, such as `invalid_options`.
+
+### 0.1.2
+
+Documentation only: who may write a `max_deliveries_exceeded` result.
+
+### 0.1.1
+
+`Streams::group_backlog`, a consumer group's backlog on a task stream, and `Context::elapsed`.
+
+### 0.1.0
+
+The first release.
 
 ## Credits
 

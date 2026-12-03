@@ -66,7 +66,7 @@ echo '{"id": "cat", "path": "cat.jpg", "options": {"format": 1, "definitions": [
 ```
 
 ```json
-{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.3","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
+{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.4","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
 ```
 
 Store each `value` as it is: it names its definition and parses back with `legit-hashes`. (Long
@@ -191,7 +191,7 @@ Each entry of `hashes` is one of:
 A complete error line:
 
 ```json
-{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.3","hashes":"0.2.1","decoder":"image 0.25.10"}}
+{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.4","hashes":"0.2.1","decoder":"image 0.25.10"}}
 ```
 
 ### Damaged files
@@ -326,7 +326,7 @@ go on.
 ```json
 {
   "format": 1,
-  "runner": {"name": "legit-hasher", "version": "0.1.3", "hashes": "0.2.1", "decoder": "image 0.25.10"},
+  "runner": {"name": "legit-hasher", "version": "0.1.4", "hashes": "0.2.1", "decoder": "image 0.25.10"},
   "definitions": [
     {"id": "pdq-v1", "input": "rgba", "bits": 256, "returns": ["value", "quality", "chunk_keys"], "parameters": ["chunk_keys"]},
     {"id": "minhash-v1", "input": "text", "values": 128, "returns": ["value", "empty", "band_keys"], "parameters": ["shingle", "tokens", "band_keys"]}
@@ -561,7 +561,7 @@ The result is a flat map: `task_id` `app_1`, `status` `success`, the echoed `mod
 `model_id`, `task_name` and `model_name`, `worker_id`, `processing_ms`, and `result`:
 
 ```json
-{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.3","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
+{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.4","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
 ```
 
 `legit-streams`' `producer` example sends tasks of this kind from Rust too.
@@ -903,7 +903,9 @@ never hold a payload, and a heartbeat every `--heartbeat` seconds (30):
 failed, and `fast_done` and `fast_failed` the same on the fast lane; `fetched` and `fetched_bytes`
 count the URLs fetched; `connections_opened` the connections opened to fetch them, TLS included,
 `connections_reused` the requests written to a connection an earlier fetch had opened, and
-`connect_retries` the requests tried again after a failure at the connect level.
+`connect_retries` the requests tried again after a failure at the connect level. With
+`--events-socket`, the line has two more, `events_sent` and `events_dropped`: the
+[events socket](#events-socket)'s datagrams sent and dropped since the start.
 
 ### Stats file
 
@@ -914,7 +916,7 @@ read, such as a metrics agent or a status page, without parsing the log. Without
 is written.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.3","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":1203,"pending":64}}
+{"format":1,"program":"legit-hasher","version":"0.1.4","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":1203,"pending":64}}
 ```
 
 Every count is since the worker started.
@@ -995,7 +997,7 @@ times. The log has no line per task, and gets none. Without the flag nothing is 
 nothing is recorded.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.3","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
+{"format":1,"program":"legit-hasher","version":"0.1.4","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
 ```
 
 | Field | What it is |
@@ -1053,6 +1055,90 @@ A record for each task shows when work happens, which totals don't: whether the 
 machine is for its operator to decide. Under systemd, put it in the unit's runtime directory beside
 the stats file: `RuntimeDirectory=legit-hasher` with `--stats-file /run/legit-hasher/stats.json
 --events-file /run/legit-hasher/events.json`.
+
+### Events socket
+
+The events file gives a collector the tasks of the last interval, once an interval, and only once
+they're answered. `--events-socket PATH` gives it each event as it happens: the worker sends one
+datagram to a Unix socket at `PATH` when a task reaches its handler (a start) and one when its reply
+is ready (a finish), on both lanes, for a display that draws each task the moment it starts and the
+moment it ends. It is off by default; with it, nothing leaves the machine, as only a reader on the
+same host can bind a Unix socket.
+
+```json
+{"v":1,"w":1796250904,"seq":48211,"e":0,"t":1796251199121337,"lane":0,"slot":17,"kind":1}
+{"v":1,"w":1796250904,"seq":48260,"e":1,"t":1796251199350441,"lane":0,"slot":17,"kind":1,"ok":1,"us":229104}
+```
+
+Each datagram is one JSON object, UTF-8, with no newline and at most 200 bytes, of whole numbers
+under fixed keys:
+
+| Key | What it is |
+|---|---|
+| `v` | The datagram's version, `1`. |
+| `w` | When the worker started, in Unix seconds: the stats and events files' `started_at`. |
+| `seq` | `1` for the process's first event, one more for each after it, starts and finishes together, whether or not the datagram could be sent: a dropped event shows as a gap. With `w`, a reader tells a restart from a gap. |
+| `e` | `0` a start, `1` a finish. |
+| `t` | When it happened, in Unix microseconds. The wall clock is read once, when the worker starts, and the monotonic clock's time since added to it, so times never go back and a start is never after its own finish. |
+| `lane` | `0` bulk, `1` fast. |
+| `slot` | The task's slot on its lane: the lowest number from `0` that no other running task of the lane holds, taken at the start and freed at the finish, and the same in both. With `--jobs 64` the bulk lane's slots are `0` to `63`, and no two running tasks ever hold one, so a display can draw a slot as a row. |
+| `kind` | What the task asks to be hashed, from its payload field alone: `1` an image (`image_data` or `image_url`), `2` a text (`text_data`), `0` anything else, such as a distance task or a payload that can't be told. |
+| `ok` | On a finish only: `1` answered without a failure, `0` failed, exactly as the stats file counts `failed`. |
+| `us` | On a finish only: the microseconds the worker spent on the task, on the clock the result's `processing_ms` and the events file read. |
+
+A datagram never holds a task id or entry id, a `model_type`, `model_id` or `model_name`, a
+source, a URL or an address, a host, stream, group, consumer, key prefix or application name, an
+error's type or text, a definition's id, an image's dimensions, a byte count, a hash, an allowlist
+entry, a process id or a thread id: the event the worker builds holds the numbers above, and
+nothing else.
+
+The collector owns the socket: it binds a datagram socket (`SOCK_DGRAM`) at `PATH` and reads. The
+worker only sends to `PATH`, from an unbound, non-blocking socket it opens at the start, and never
+creates, binds, changes or removes anything there. Nothing is queued for a reader: when nothing is
+bound at `PATH`, the reader has gone, or its queue is full, the datagram is dropped, counted in the
+heartbeat's `events_dropped`, and `seq` shows it; the task isn't delayed, the send isn't tried
+again, and nothing is logged for it. The collector may restart at any time, and the worker follows:
+it holds no connection, but addresses `PATH` afresh on every send, so once a restarted collector
+has removed its old socket and bound a new one at `PATH`, the next event reaches it, with no
+restart of the worker. Any other failure, such as a permission refused, drops the
+datagram too, and is logged at warning level the first time and again only when its error's kind
+changes. Each send is one system call on the task's own thread, under one short lock that also
+numbers the event, reads its time and takes its slot, so datagrams are sent in `seq` order and a
+socket delivers them in that order: a reader sees `seq` strictly rising and `t` never going back,
+and a gap in `seq` always means a drop, never a datagram still to come. Nothing is allocated.
+
+Read as fast as datagrams come. On Linux a datagram socket queues at most
+`net.unix.max_dgram_qlen` of them (10 by default); a reader that does nothing but read keeps up
+with a busy worker, and raising the setting absorbs a pause. A reader in Python:
+
+```python
+import json, os, socket
+
+path = "/run/legit-hasher-events/events.sock"
+if os.path.exists(path):
+    os.unlink(path)
+reader = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+reader.bind(path)
+while True:
+    event = json.loads(reader.recv(256))
+    print(event["seq"], "finish" if event["e"] else "start", event["lane"], event["slot"])
+```
+
+The socket and the events file answer different readers, and can run together, as can either with
+the stats file. The socket gives each event as it happens, starts as well as finishes, to a reader
+that keeps up; the file gives one document an interval of the tasks answered in it, which a
+simple reader can poll and a slow one can't lose track of. An event for each task shows when work
+happens, which totals don't: whether what the collector receives may leave the machine is for its
+operator to decide.
+
+Under systemd, let the collector's own unit make the directory: `RuntimeDirectory=legit-hasher-events`
+with `RuntimeDirectoryMode=0750` and `UMask=0007`, run as the collector's user and a group the
+worker's user is in, so the worker can reach and write to the socket and nobody else can. What
+arrives is read only by the process that bound the socket. Then give the worker
+`--events-socket /run/legit-hasher-events/events.sock`. The flag is for Unix only, a usage error
+elsewhere; a `PATH` longer than a socket address holds (107 bytes on Linux), or the same as the
+stats file's or the events file's, or either's `.tmp`, stops `serve` at the start with exit status
+`2`.
 
 ### What a control plane still does
 
@@ -1136,7 +1222,8 @@ holds the same lines; that a run cut at any point, mid-line included, resumes to
 output; malformed and oversized lines, an empty input, a file that vanishes between listing and
 reading, and a million short requests in bounded memory; every EXIF orientation against the
 `image` crate's own rotations; cut JPEGs; an existing `--output` left untouched; and that `info`
-lists every definition `legit-hashes` exports. Every image the tests use is generated or tiny, and
+lists every definition `legit-hashes` exports; and that `--help` or `-h` after each command prints the
+help and exits `0`. Every image the tests use is generated or tiny, and
 made by the tests themselves.
 
 `cargo test` builds the crate with `serve` too. Its tests run the worker on `legit-streams`'
@@ -1179,11 +1266,27 @@ documents adding up to its counts, nothing written and no number taken for an in
 task, `--events-max 5` keeping 5 of 12 and counting 7 dropped, a failed write leaving no file
 behind and its records counted as dropped in the next, a reader looping on 1,000 rewrites, none
 of a worker's distinctive ids, names, sources, URLs, definitions or errors in any document, the
-flags' mistakes, and no buffer at all without the flag. For `https`, reuse rests on `ureq`'s pool, which keys a
+flags' mistakes, and no buffer at all without the flag. The events socket is read by a socket
+each test binds, in batches whose datagrams fit the kernel's queue: every task one start and one
+finish, numbered without a gap, the finish's time matched to the result's `processing_ms`; four
+jobs held open by their fetch holding slots 0 to 3, a fifth task taking the slot the first freed,
+and no slot started twice before its finish over 300 tasks on both lanes; each kind; failures
+finishing with `ok` 0 and the finishes adding up to the stats file's counts; a handler that
+panics, through the crate's own test build, finishing failed and freeing its slot; no reader, a
+reader binding later and one binding again, with nothing created at the path; a reader that never
+reads while 3,000 tasks run; the same distinctive values as the files', in no datagram; and the
+flags' mistakes. For `https`, reuse rests on `ureq`'s pool, which keys a
 connection by scheme, host, port and user, and takes back only one whose response was read to its
 end. No test reaches another machine.
 
 ## Changes
+
+### 0.1.4
+
+`serve --events-socket PATH`: a datagram on a local Unix socket when a task starts and when it is
+answered, for a collector that shows each as it happens; see [Events socket](#events-socket). And
+`--help` or `-h` after a command (`run`, `distance`, `info`, `serve`) prints the help to standard
+output and exits `0`, where it was refused as an unknown option. Nothing else changes.
 
 ### 0.1.3
 
