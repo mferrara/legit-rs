@@ -461,3 +461,24 @@ fn a_million_tiny_text_requests_finish_quickly_in_bounded_memory() {
     }
     assert!(elapsed < Duration::from_secs(300), "it took {elapsed:?}");
 }
+
+#[test]
+fn run_help_prints_the_help_and_exits_0() {
+    let help = crate::support::run(&["help"], b"");
+    assert_eq!(help.status.code(), Some(0));
+    for flag in ["--help", "-h"] {
+        let run = crate::support::run(&["run", flag], b"");
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "run {flag}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(run.stdout, help.stdout, "run {flag} prints the help");
+        assert!(
+            run.stderr.is_empty(),
+            "run {flag}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}

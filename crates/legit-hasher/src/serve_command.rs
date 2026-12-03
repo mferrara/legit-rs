@@ -15,7 +15,7 @@ use legit_hasher::serve::{
 };
 use legit_streams::{RedisStreams, Streams};
 
-use crate::{Usage, number};
+use crate::{HELP_ASKED, Usage, number};
 
 /// The environment variable `--redis` defaults to, so a password needn't be on the command line.
 const REDIS_URL_VARIABLE: &str = "LEGIT_HASHER_REDIS_URL";
@@ -41,6 +41,8 @@ struct Arguments {
     events_file: Option<PathBuf>,
     events_interval: Option<Duration>,
     events_max: Option<usize>,
+    #[cfg(unix)]
+    events_socket: Option<PathBuf>,
     settings: Settings,
 }
 
@@ -62,6 +64,8 @@ pub(crate) fn serve(rest: &[String]) -> Result<ExitCode, Usage> {
         .map(|path| StatsFile::new(path).map_err(|error| Usage(format!("`--stats-file {}`: {error}", path.display()))))
         .transpose()?;
     let events_file = events_file(&arguments, stats_file.as_ref())?;
+    #[cfg(unix)]
+    let events_socket = events_socket(&arguments)?;
     let url = arguments
         .redis
         .clone()
@@ -112,15 +116,16 @@ pub(crate) fn serve(rest: &[String]) -> Result<ExitCode, Usage> {
     });
     let streams: Arc<dyn Streams> = Arc::new(streams);
     let consumer = config.worker.consumer.clone();
-    let started = match &events_file {
-        Some(_) => Server::start_with_events(
-            config,
-            streams,
-            None,
-            arguments.events_max.unwrap_or(DEFAULT_EVENTS_MAX),
-        ),
-        None => Server::start(config, streams, None),
+    let events_max = events_file
+        .as_ref()
+        .map(|_| arguments.events_max.unwrap_or(DEFAULT_EVENTS_MAX));
+    #[cfg(unix)]
+    let started = match events_socket {
+        Some(socket) => Server::start_with_events_socket(config, streams, None, events_max, socket),
+        None => start(config, streams, events_max),
     };
+    #[cfg(not(unix))]
+    let started = start(config, streams, events_max);
     let server = match started {
         Ok(server) => server,
         Err(error) => {
@@ -182,6 +187,43 @@ pub(crate) fn serve(rest: &[String]) -> Result<ExitCode, Usage> {
             Ok(ExitCode::from(2))
         }
     }
+}
+
+/// Start the workers, recording for the events file when it's given.
+fn start(config: ServeConfig, streams: Arc<dyn Streams>, events_max: Option<usize>) -> legit_streams::Result<Server> {
+    match events_max {
+        Some(max) => Server::start_with_events(config, streams, None, max),
+        None => Server::start(config, streams, None),
+    }
+}
+
+/// The sender `--events-socket` names, or `None` without it. The path may not be either file nor
+/// either's temporary file, and must fit a socket address.
+#[cfg(unix)]
+fn events_socket(arguments: &Arguments) -> Result<Option<serve::EventsSocket>, Usage> {
+    let Some(path) = &arguments.events_socket else {
+        return Ok(None);
+    };
+    let files = [
+        (&arguments.stats_file, "--stats-file"),
+        (&arguments.events_file, "--events-file"),
+    ];
+    for (file, flag) in files {
+        let Some(file) = file else { continue };
+        if same_file(path, file) {
+            return Err(Usage(format!(
+                "`--events-socket` and `{flag}` name the same path; give each its own"
+            )));
+        }
+        if same_file(path, &temporary(file)) {
+            return Err(Usage(format!(
+                "`--events-socket` names the temporary file `{flag}` is written through; give it another name"
+            )));
+        }
+    }
+    serve::EventsSocket::new(path)
+        .map(Some)
+        .map_err(|error| Usage(format!("`--events-socket {}`: {error}", path.display())))
 }
 
 /// The events file `--events-file` names, checked as the stats file is, or `None` without it, when
@@ -298,6 +340,16 @@ fn interval(flag: &str, text: &str) -> Result<Duration, Usage> {
 /// One heartbeat line on standard error.
 fn heartbeat(server: &Server, consumer: &str, state: &str) {
     let stats = server.stats();
+    // Two counts more with `--events-socket`, and none without it...
+    #[cfg(unix)]
+    let socket = server.events_socket();
+    #[cfg(unix)]
+    let (events_sent, events_dropped) = (
+        socket.as_ref().map(|socket| socket.sent()),
+        socket.as_ref().map(|socket| socket.dropped()),
+    );
+    #[cfg(not(unix))]
+    let (events_sent, events_dropped): (Option<u64>, Option<u64>) = (None, None);
     tracing::info!(
         state,
         consumer,
@@ -312,6 +364,8 @@ fn heartbeat(server: &Server, consumer: &str, state: &str) {
         connections_opened = stats.connections_opened,
         connections_reused = stats.connections_reused,
         connect_retries = stats.connect_retries,
+        events_sent,
+        events_dropped,
         "Heartbeat"
     );
 }
@@ -350,6 +404,8 @@ fn parse(rest: &[String]) -> Result<Arguments, Usage> {
         events_file: None,
         events_interval: None,
         events_max: None,
+        #[cfg(unix)]
+        events_socket: None,
         settings: ServeConfig::new("", 0).settings,
     };
     let mut iter = rest.iter();
@@ -398,6 +454,14 @@ fn parse(rest: &[String]) -> Result<Arguments, Usage> {
             "--stats-file" => arguments.stats_file = Some(PathBuf::from(value()?)),
             "--events-file" => arguments.events_file = Some(PathBuf::from(value()?)),
             "--events-interval" => arguments.events_interval = Some(interval(flag, &value()?)?),
+            #[cfg(unix)]
+            "--events-socket" => arguments.events_socket = Some(PathBuf::from(value()?)),
+            #[cfg(not(unix))]
+            "--events-socket" => {
+                return Err(Usage(
+                    "`--events-socket` sends to a Unix domain socket, which this platform doesn't have".to_owned(),
+                ));
+            }
             "--events-max" => {
                 let text = value()?;
                 let max: usize = number(flag, &text, 1)?;
@@ -411,6 +475,7 @@ fn parse(rest: &[String]) -> Result<Arguments, Usage> {
             "--timings" => arguments.settings.timings = true,
             "--max-pixels" => arguments.settings.max_pixels = Some(number(flag, &value()?, 1)?),
             "--max-text-bytes" => arguments.settings.max_text_bytes = Some(number(flag, &value()?, 0)?),
+            "--help" | "-h" => return Err(Usage(HELP_ASKED.to_owned())),
             _ => return Err(Usage(format!("`{flag}` isn't an option here"))),
         }
     }

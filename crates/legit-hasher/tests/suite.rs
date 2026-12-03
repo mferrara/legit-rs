@@ -3,11 +3,12 @@
 //! library; `batch` covers order, concurrency, resuming and hostile input; `images` covers the one
 //! decode, orientation, truncation and limits; `info` and `distance` cover the other commands;
 //! `serve` covers the worker on the in-memory double and fetching by URL from a local server, and
-//! `stats` and `events` its stats and events files.
+//! `stats`, `events` and `events_socket` its stats file, events file and events socket.
 
 mod batch;
 mod distance;
 mod events;
+mod events_socket;
 mod golden;
 mod images;
 mod info;

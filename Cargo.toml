@@ -10,6 +10,9 @@ repository = "https://github.com/mferrara/legit-rs"
 
 # Every dependency version lives here. A crate's own manifest says `<name>.workspace = true`.
 [workspace.dependencies]
+# Maps a `legit-hamming` snapshot file into memory so a scan can search it without loading it. The
+# standard wrapper over `mmap` and `MapViewOfFile`; it depends only on `libc`.
+memmap2 = "0.9"
 # Default features off: a crate turns on the formats it decodes.
 image = { version = "0.25", default-features = false }
 # The Redis client behind `legit-streams`' `RedisStreams`. Default features off: the crate sends
@@ -18,20 +21,24 @@ image = { version = "0.25", default-features = false }
 redis = { version = "1.8", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# SHA-256 checksums of `legit-hamming` snapshot parts, the hash `sha256sum` and PHP's `hash_file`
+# compute. Default features off: no `alloc` or OID support.
+sha2 = { version = "0.11", default-features = false }
 # SHA-1 as the MinHash feature hash, as datasketch uses it. Default features off: no `alloc` or
 # OID support, only the hash.
 sha1 = { version = "0.11", default-features = false }
 # Default features off: only `sip::SipHasher24` is used, which needs no `std`.
 siphasher = { version = "1", default-features = false }
-# SIGTERM and SIGINT as a flag, for `legit-hasher serve`'s clean shutdown, with no `unsafe` of our
-# own. Default features off: the flag API alone, without the iterator's extra thread.
+# SIGTERM and SIGINT as a flag, for the clean shutdown of `legit-hasher serve` and `legit-hamming
+# serve`, with no `unsafe` of our own. Default features off: the flag API alone, without the
+# iterator's extra thread.
 signal-hook = { version = "0.3.18", default-features = false }
 # Log lines from libraries that run unattended, such as `legit-streams`' worker loop. Default
 # features off: the logging macros alone, without `#[instrument]`.
 tracing = { version = "0.1", default-features = false, features = ["std"] }
-# Writes `legit-hasher serve`'s log lines, its own and `legit-streams`', to standard error as JSON.
-# Default features off: the formatter and its JSON output, without `env-filter`'s regular
-# expressions or terminal colours.
+# Writes the log lines of `legit-hasher serve` and `legit-hamming serve`, their own and
+# `legit-streams`', to standard error as JSON. Default features off: the formatter and its JSON
+# output, without `env-filter`'s regular expressions or terminal colours.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "std"] }
 # The small blocking HTTP client `legit-hasher serve` fetches `image_url` sources with: no async
 # runtime, a resolver it lets the caller replace (so every connection, redirects included, goes to

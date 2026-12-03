@@ -629,8 +629,11 @@ fn a_task_is_held_to_the_text_options_and_definition_limits_on_both_lanes() {
             "refusal log line {index} names its entry"
         );
     }
+    // The rejected text is a run of `Z`s; a run of 32 can't be a task id's ULID, which is 26
+    // characters and may hold `ZZZZ` by chance...
+    let rejected_text = "Z".repeat(32);
     for (index, line) in logged.lines().enumerate() {
-        let clean = !line.contains("ZZZZ") && !line.contains("REJECTED_KEY");
+        let clean = !line.contains(&rejected_text) && !line.contains("REJECTED_KEY");
         assert!(clean, "log line {index} holds a task's rejected text");
     }
 }
@@ -1395,4 +1398,25 @@ fn a_reused_connection_carries_no_cookie_or_credential_to_the_next_fetch() {
             .all(|seen| seen.cookie.is_none() && seen.authorization.is_none()),
         "{seen:?}"
     );
+}
+
+#[test]
+fn serve_help_prints_the_help_and_exits_0() {
+    let help = crate::support::run(&["help"], b"");
+    assert_eq!(help.status.code(), Some(0));
+    for flag in ["--help", "-h"] {
+        let run = crate::support::run(&["serve", flag], b"");
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "serve {flag}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(run.stdout, help.stdout, "serve {flag} prints the help");
+        assert!(
+            run.stderr.is_empty(),
+            "serve {flag}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
 }

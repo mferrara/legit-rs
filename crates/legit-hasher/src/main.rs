@@ -88,6 +88,9 @@ Serve:
   --events-interval S     seconds between events documents, from 0.2 to 60 (default: 1)
   --events-max N          the most tasks one events document holds; the rest are
                           counted in its dropped, from 1 to 100000 (default: 10000)
+  --events-socket PATH    send a datagram to the Unix socket a collector has bound at
+                          PATH when each task starts and when it is answered; dropped
+                          when nobody can take it at once. Unix only
   --timings               as for run
   Log lines and heartbeats are JSON on standard error. SIGTERM or SIGINT stops it
   cleanly; a second one stops it at once.
@@ -102,8 +105,13 @@ failed (each failure is a result line), 2 when the run itself couldn't go on.
 The request and result formats are in the README: https://docs.rs/legit-hasher
 ";
 
-/// A command-line mistake, printed with a pointer to the help.
+/// A command-line mistake, printed with a pointer to the help; or, holding exactly
+/// [`HELP_ASKED`], a command's `--help` or `-h`, which prints the help instead.
 struct Usage(String);
+
+/// What a command's parser gives for `--help` or `-h` where it reads a flag: no mistake's message is
+/// a bare flag, so it can't be one.
+const HELP_ASKED: &str = "--help";
 
 #[derive(Default)]
 struct Arguments {
@@ -183,6 +191,10 @@ fn main() -> ExitCode {
         Some(other) => Err(Usage(format!("there's no command `{other}`"))),
     };
     result.unwrap_or_else(|Usage(message)| {
+        if message == HELP_ASKED {
+            print!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
         eprintln!("legit-hasher: {message}; see `legit-hasher help`");
         ExitCode::from(2)
     })
@@ -219,6 +231,9 @@ fn parse(rest: &[String], allowed: &[&str]) -> Result<Arguments, Usage> {
             Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
             _ => (flag.as_str(), None),
         };
+        if matches!(flag, "--help" | "-h") {
+            return Err(Usage(HELP_ASKED.to_owned()));
+        }
         if !allowed.contains(&flag) {
             return Err(Usage(format!("`{flag}` isn't an option here")));
         }

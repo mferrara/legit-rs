@@ -723,6 +723,11 @@ impl ResultBuilder {
         builder
     }
 
+    /// Whether the result is an error.
+    pub(crate) fn is_error(&self) -> bool {
+        self.status == Status::Error
+    }
+
     /// The result without the optional fields it echoes of the task, such as `metadata`.
     pub(crate) fn without_echoes(mut self) -> Self {
         self.echoed.clear();

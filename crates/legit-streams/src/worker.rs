@@ -1744,10 +1744,10 @@ pub(crate) enum Origin {
 
 /// The result's fields, within the limits.
 ///
-/// A handler's reply over the limits becomes a `result_too_large` error, and one that still
-/// doesn't fit is cut down to its identity and error. A refusal keeps its own error and code
-/// whatever it echoes: an echo that puts it over the limits is dropped, never reported as a
-/// `result_too_large` the handler didn't cause.
+/// A handler's successful reply over the limits becomes a `result_too_large` error, and one that
+/// still doesn't fit is cut down to its identity and error. A refusal, and a handler's own error,
+/// keep their error and code whatever they echo: an echo or a field that puts them over the limits
+/// is dropped, never reported as a `result_too_large` the reply didn't cause.
 pub(crate) fn result_fields(limits: &Limits, result: ResultBuilder, origin: Origin) -> Vec<(String, String)> {
     if origin == Origin::Refusal {
         return refusal_fields(limits, result);
@@ -1755,6 +1755,8 @@ pub(crate) fn result_fields(limits: &Limits, result: ResultBuilder, origin: Orig
     let fallback = result.clone();
     match result.build_within(limits) {
         Ok(result) => return result.into_fields(),
+        // A handler's error keeps its code, shed of what it echoes and carries as a refusal is...
+        Err(Error::TooLarge { .. }) if fallback.is_error() => return refusal_fields(limits, fallback),
         Err(Error::TooLarge { what, limit, actual }) => {
             let message = format!("the result's {what} is {actual}, over the limit of {limit}");
             let error = fallback.into_error(message, RESULT_TOO_LARGE);
