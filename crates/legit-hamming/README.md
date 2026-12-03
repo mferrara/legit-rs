@@ -969,7 +969,7 @@ large.
 ```sh
 redis-cli XADD hamming_tasks '*' task_id app_2 model_type photo model_id 0 task_name append \
   model_name '' source app v 1 reply_to results:app:hamming \
-  options '{"format":1,"index":"images-pdq","width":64,"records":[[41,"9f3a0000000000ff"],[90211345,"00000000000000fe"]]}'
+  options '{"format":1,"index":"images-pdq","width":256,"records":[[41,"9f3a0000000000ff000000000000000000000000000000000000000000000001"],[90211345,"0000000000000007000000000000000700000000000000070000000000000007"]]}'
 ```
 
 ```json
@@ -1416,7 +1416,7 @@ covers the interval since the last one in the file. A `PATH` whose directory doe
 `serve` before it starts, with exit status 2.
 
 ```json
-{"format":1,"program":"legit-hamming","version":"0.1.0","state":"running","started_at":1796212800,
+{"format":1,"program":"legit-hamming","version":"0.1.1","state":"running","started_at":1796212800,
  "at":1796216400,"uptime_s":3600,"interval_s":30.001,"in_flight":1,
  "bulk":{"answered":1210,"failed":3,"rate_per_s":0.4,"median_us":48100,"p95_us":131000,"p99_us":262000},
  "fast":{"answered":902116,"failed":12,"rate_per_s":251.37,"median_us":281,"p95_us":529,"p99_us":861},
@@ -1531,6 +1531,11 @@ directory of its own.
   `legit-hamming verify` prints the library's full message to the person who runs it.
 
 ## Changes
+
+### 0.1.1
+
+Documentation only: the `append` example now sends 256-bit records to its 256-bit index, and the
+crate's manifest links its page.
 
 ### 0.1.0
 

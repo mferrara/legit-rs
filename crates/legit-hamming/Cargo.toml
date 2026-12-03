@@ -1,13 +1,14 @@
 [package]
 name = "legit-hamming"
 description = "Exact Hamming radius search over 64-bit and 256-bit hashes in memory: a scan or multi-index hashing, chosen per query, checked against one reference, and a search service over snapshots"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
 documentation = "https://docs.rs/legit-hamming"
+homepage = "https://legitphp.com/crates/legit-hamming"
 keywords = ["hamming", "perceptual-hash", "similarity-search", "simhash", "multi-index"]
 categories = ["algorithms", "data-structures", "command-line-utilities"]
 # The tests are grouped into one binary.
