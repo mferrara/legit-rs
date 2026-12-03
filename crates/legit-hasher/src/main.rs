@@ -82,6 +82,12 @@ Serve:
   --stats-file PATH       rewrite PATH whole with a JSON document of what the worker
                           has done, at the start, every heartbeat and the stop; its
                           directory must exist
+  --events-file PATH      replace PATH every interval with the tasks answered in it,
+                          four numbers each, when there was one; its directory must
+                          exist, and it isn't the stats file
+  --events-interval S     seconds between events documents, from 0.2 to 60 (default: 1)
+  --events-max N          the most tasks one events document holds; the rest are
+                          counted in its dropped, from 1 to 100000 (default: 10000)
   --timings               as for run
   Log lines and heartbeats are JSON on standard error. SIGTERM or SIGINT stops it
   cleanly; a second one stops it at once.

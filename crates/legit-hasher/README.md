@@ -66,7 +66,7 @@ echo '{"id": "cat", "path": "cat.jpg", "options": {"format": 1, "definitions": [
 ```
 
 ```json
-{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.2","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
+{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.3","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
 ```
 
 Store each `value` as it is: it names its definition and parses back with `legit-hashes`. (Long
@@ -191,7 +191,7 @@ Each entry of `hashes` is one of:
 A complete error line:
 
 ```json
-{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.2","hashes":"0.2.1","decoder":"image 0.25.10"}}
+{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.3","hashes":"0.2.1","decoder":"image 0.25.10"}}
 ```
 
 ### Damaged files
@@ -326,7 +326,7 @@ go on.
 ```json
 {
   "format": 1,
-  "runner": {"name": "legit-hasher", "version": "0.1.2", "hashes": "0.2.1", "decoder": "image 0.25.10"},
+  "runner": {"name": "legit-hasher", "version": "0.1.3", "hashes": "0.2.1", "decoder": "image 0.25.10"},
   "definitions": [
     {"id": "pdq-v1", "input": "rgba", "bits": 256, "returns": ["value", "quality", "chunk_keys"], "parameters": ["chunk_keys"]},
     {"id": "minhash-v1", "input": "text", "values": 128, "returns": ["value", "empty", "band_keys"], "parameters": ["shingle", "tokens", "band_keys"]}
@@ -561,7 +561,7 @@ The result is a flat map: `task_id` `app_1`, `status` `success`, the echoed `mod
 `model_id`, `task_name` and `model_name`, `worker_id`, `processing_ms`, and `result`:
 
 ```json
-{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.2","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
+{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.3","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
 ```
 
 `legit-streams`' `producer` example sends tasks of this kind from Rust too.
@@ -914,7 +914,7 @@ read, such as a metrics agent or a status page, without parsing the log. Without
 is written.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.2","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":1203,"pending":64}}
+{"format":1,"program":"legit-hasher","version":"0.1.3","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":1203,"pending":64}}
 ```
 
 Every count is since the worker started.
@@ -985,6 +985,75 @@ WantedBy=multi-user.target
 `/etc/legit-hasher/env` holds `LEGIT_HASHER_REDIS_URL=redis://:<password>@<host>:6379`, readable
 by root only. The worker needs no privilege: never install it setuid or with file capabilities.
 
+### Events file
+
+The stats file gives totals and rates. `--events-file PATH` gives each task, as it is answered:
+every `--events-interval` seconds (1) in which at least one task was answered, the worker replaces
+`PATH` with one JSON document holding exactly the tasks answered since the previous document, four
+numbers each, for a collector that shows them one by one, such as a live display or a scatter of
+times. The log has no line per task, and gets none. Without the flag nothing is written and
+nothing is recorded.
+
+```json
+{"format":1,"program":"legit-hasher","version":"0.1.3","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
+```
+
+| Field | What it is |
+|---|---|
+| `format` | The document's version, `1`. A change that isn't only a new field raises it. |
+| `program`, `version` | `legit-hasher` and its release. |
+| `state` | `running`, or `stopped` in the last document. |
+| `started_at` | When the worker started, in Unix seconds: the stats file's `started_at`. |
+| `seq` | `1` for the first document the process writes, one more for each written after it; a write that fails takes no number. |
+| `from_ms`, `at_ms` | The interval the document covers, in Unix milliseconds: `from_ms` is the previous document's `at_ms`, or when the worker started for the first. |
+| `count` | The number of records. |
+| `dropped` | Tasks answered in the interval, or in an earlier one whose write failed, that aren't in `records`: past `--events-max` in one interval, or in a document that couldn't be written. |
+| `records` | The tasks answered in the interval, in the order they were answered, each an array of four whole numbers, described below. |
+
+Each record is, in order:
+
+1. the milliseconds after `from_ms` at which the task was answered, from 0 to the interval's
+   length. The wall clock is read once a document and the offsets measured on the monotonic clock,
+   so a step of the wall clock can't make one negative or put them out of order;
+2. the lane: `0` bulk, `1` fast;
+3. the outcome: `1` answered without a failure, `0` failed, exactly as the stats file counts
+   `failed`: an error, or a result with a failed definition;
+4. the microseconds the worker spent on the task, on the clock the result's `processing_ms` and the
+   stats file's times are read from.
+
+The file never holds a task id or entry id, a `model_type`, `model_id` or `model_name`, a source,
+a URL or an address, a host, stream, group, consumer, key prefix or application name, an error's
+type or text, a definition's id, an image's dimensions, a byte count, a hash or an allowlist entry:
+what the worker keeps for it is the four numbers of each task, and nothing else.
+
+The document holds only the tasks answered since the previous one, and replaces it. A reader that
+reads less often than the worker writes misses documents, and sees it as a gap in `seq`; a restart
+shows as a new `started_at` or a `seq` that goes back. Nothing is kept for a reader, by design: the
+file can't fill a disk, and a reader that is slow or absent can't slow a task. Read it at least
+twice an interval, and skip a `seq` already seen.
+
+An interval in which no task was answered writes nothing. One document is written once the worker
+has started, with no record, and one last one after the workers have stopped, with `"state":
+"stopped"` and whatever was answered since the one before. A task is recorded in a buffer of at
+most `--events-max` records (10,000; from 1 to 100,000), sized once at the start; the tasks past it
+in one interval are counted in `dropped`. Recording takes one short lock, held to add a record or a
+count and never while the file is written, and allocates nothing; a thread of the worker's own
+writes the file, never one a task runs on.
+
+Each write is whole, as the stats file's: to `PATH` with `.tmp` added, in the same directory, then
+renamed over `PATH`; mode 0644; the temporary file is removed when a write fails. A failed write is
+logged at warning level the first time and again only when its error's kind changes, never stops
+or slows the worker, and drops its interval's records, which the next document counts in
+`dropped`: the file never carries a backlog. A `PATH` whose directory doesn't exist, or that names
+a directory, stops `serve` at the start with exit status `2`, as does the same `PATH` for both
+files, either file named as the other's `.tmp`, `--events-interval` outside 0.2 to 60 seconds, or
+`--events-interval` or `--events-max` without `--events-file`.
+
+A record for each task shows when work happens, which totals don't: whether the file may leave the
+machine is for its operator to decide. Under systemd, put it in the unit's runtime directory beside
+the stats file: `RuntimeDirectory=legit-hasher` with `--stats-file /run/legit-hasher/stats.json
+--events-file /run/legit-hasher/events.json`.
+
 ### What a control plane still does
 
 A worker only keeps its own tasks claimable. Something else, an operator or a separate control
@@ -1045,7 +1114,9 @@ line of it; `Info::detect` backs `info`. With the `serve` feature, `serve::Serve
 on any `legit_streams::Streams`, the in-memory double included, and `serve::Fetcher` is the URL
 client with its `FetchPolicy`, whose `check_url` says whether a URL would be fetched, without
 fetching it: it checks the scheme, a user or password over plain `http`, the host and the port. The
-addresses a host resolves to are checked only when it's fetched.
+addresses a host resolves to are checked only when it's fetched. `serve::StatsFile` and
+`serve::EventsFile` write the two files, and `serve::Server::start_with_events` starts a server that
+records each answered task for the second.
 
 ## Testing
 
@@ -1101,11 +1172,23 @@ double and `null` when it can't be read, no temporary file left behind even when
 a failed write leaving the next document a first one or measured from the last one written, a
 reader looping on the file while it's rewritten 1,000 times never reading part of a document, and
 none of the names, addresses, error texts, hashes or model types a worker given distinctive ones
-handled in the file. For `https`, reuse rests on `ureq`'s pool, which keys a
+handled in the file. The events file is driven the same way, a write at a time: the first
+document numbered 1 and empty and the last stopped, each task's lane, outcome and time against its
+result's `processing_ms` in the order answered, failures as the stats file counts them and the
+documents adding up to its counts, nothing written and no number taken for an interval with no
+task, `--events-max 5` keeping 5 of 12 and counting 7 dropped, a failed write leaving no file
+behind and its records counted as dropped in the next, a reader looping on 1,000 rewrites, none
+of a worker's distinctive ids, names, sources, URLs, definitions or errors in any document, the
+flags' mistakes, and no buffer at all without the flag. For `https`, reuse rests on `ureq`'s pool, which keys a
 connection by scheme, host, port and user, and takes back only one whose response was read to its
 end. No test reaches another machine.
 
 ## Changes
+
+### 0.1.3
+
+`serve --events-file PATH`: the tasks answered in the last interval, four numbers each, for a
+collector that shows them one by one; see [Events file](#events-file). Nothing else changes.
 
 ### 0.1.2
 

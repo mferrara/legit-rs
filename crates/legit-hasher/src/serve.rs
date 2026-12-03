@@ -49,6 +49,7 @@
 //! ```
 
 mod connect;
+mod events;
 mod fetch;
 mod stats;
 mod task;
@@ -57,7 +58,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use legit_streams::{
     Clock, FastWorker, FastWorkerConfig, Report, Running, Streams, Worker, WorkerConfig, fast_consumer_name,
@@ -66,6 +67,10 @@ use serde::Serialize;
 
 use crate::Settings;
 
+pub use events::{
+    DEFAULT_EVENTS_INTERVAL, DEFAULT_EVENTS_MAX, EVENTS_FORMAT, Events, EventsDocument, EventsFile,
+    MAX_EVENTS_INTERVAL, MAX_EVENTS_MAX, MIN_EVENTS_INTERVAL, events_document,
+};
 pub(crate) use fetch::url_host;
 pub use fetch::{
     DEFAULT_CONNECT_RETRIES, DEFAULT_CONNECT_TIMEOUT, DEFAULT_FETCH_TIMEOUT, DEFAULT_IDLE_CONNECTIONS,
@@ -202,6 +207,8 @@ pub(crate) struct Counters {
     fast_times: stats::Histogram,
     /// What each definition has computed, both lanes together.
     definitions: stats::DefinitionCounts,
+    /// Each answered task, both lanes, when the server records them for the events file.
+    events: Option<Arc<events::Buffer>>,
 }
 
 /// A snapshot of a [`Server`]'s counts, as its heartbeat line reports them.
@@ -241,6 +248,7 @@ pub struct Server {
     meter: Meter,
     /// Closes the fetcher's idle connections once the idle timeout passes with no fetch.
     sweeper: Sweeper,
+    events: Option<Events>,
 }
 
 /// The thread that closes idle connections, and the way to stop it: dropping the sender.
@@ -308,7 +316,45 @@ impl Server {
     /// [`legit_streams::Error::Thread`] when a worker's thread can't be started. A server that
     /// can't reach Redis starts, and its workers stop with the error: see [`Server::join`].
     pub fn start(config: ServeConfig, streams: Arc<dyn Streams>, clock: Option<Clock>) -> legit_streams::Result<Self> {
-        let counters = Arc::new(Counters::default());
+        Self::start_inner(config, streams, clock, None)
+    }
+
+    /// Start the workers as [`Server::start`] does, and remember each task they answer, on both
+    /// lanes, for the events file: at most `events_max` an interval, the rest only counted. See
+    /// [`Server::events`] and [`EventsFile`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Server::start`], and [`legit_streams::Error::InvalidConfig`] when `events_max`
+    /// isn't from 1 to [`MAX_EVENTS_MAX`].
+    pub fn start_with_events(
+        config: ServeConfig,
+        streams: Arc<dyn Streams>,
+        clock: Option<Clock>,
+        events_max: usize,
+    ) -> legit_streams::Result<Self> {
+        if !(1..=MAX_EVENTS_MAX).contains(&events_max) {
+            return Err(legit_streams::Error::InvalidConfig(format!(
+                "the events kept an interval are 1 to {MAX_EVENTS_MAX}, not {events_max}"
+            )));
+        }
+        Self::start_inner(config, streams, clock, Some(events_max))
+    }
+
+    fn start_inner(
+        config: ServeConfig,
+        streams: Arc<dyn Streams>,
+        clock: Option<Clock>,
+        events_max: Option<usize>,
+    ) -> legit_streams::Result<Self> {
+        // The start, on both clocks, before any task can be answered...
+        let started = Instant::now();
+        let (started_ms, started_at) = events::unix_ms_and_seconds(SystemTime::now());
+        let buffer = events_max.map(|max| Arc::new(events::Buffer::new(started, max)));
+        let counters = Arc::new(Counters {
+            events: buffer.clone(),
+            ..Counters::default()
+        });
         let mut fetch = config.fetch;
         // Each bulk job fetching from one host keeps a connection of its own...
         fetch
@@ -366,8 +412,8 @@ impl Server {
         let meter = Meter {
             counters,
             shared,
-            started: Instant::now(),
-            started_at: stats::now_unix_seconds(),
+            started,
+            started_at,
             jobs,
             fast: fast.is_some(),
         };
@@ -376,6 +422,11 @@ impl Server {
             fast,
             meter,
             sweeper,
+            events: buffer.map(|buffer| Events {
+                buffer,
+                started_at,
+                started_ms,
+            }),
         })
     }
 
@@ -405,6 +456,14 @@ impl Server {
     #[must_use]
     pub fn meter(&self) -> Meter {
         self.meter.clone()
+    }
+
+    /// A handle on the tasks the server has answered, for [`EventsFile::write`]: `None` unless it
+    /// was started with [`Server::start_with_events`], in which case no task is recorded at all.
+    /// The handle can still be read after [`Server::join`], for the last document.
+    #[must_use]
+    pub fn events(&self) -> Option<Events> {
+        self.events.clone()
     }
 
     /// Ask both workers to stop: they take no new task, and the fast worker answers what it has
