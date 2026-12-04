@@ -436,7 +436,25 @@ impl Streams for RedisStreams {
                     redis_error(&error)
                 }
             })?;
-        parse_backlog(&reply, group)?.ok_or_else(no_group).map(Some)
+        let backlog = parse_backlog(&reply, group)?.ok_or_else(no_group)?;
+        // With no lag, the stream's length makes an estimate. `XLEN` goes after `XINFO GROUPS`, in
+        // sequence rather than in a pipeline, because only the first reply says whether it's
+        // needed. The two aren't atomic: entries may come and go between them, and the figure is
+        // an estimate either way. A refused or failed `XLEN` (a user without `+xlen`, say) leaves
+        // the backlog as read, with no length: a missing estimate never makes it unreadable.
+        Ok(Some(with_estimate(backlog, || self.xlen(stream))))
+    }
+}
+
+/// `backlog` with the stream's length from `xlen` when the server gave no lag, and as it is when
+/// it gave one, without calling `xlen`, or when `xlen` fails.
+fn with_estimate(backlog: GroupBacklog, xlen: impl FnOnce() -> Result<u64>) -> GroupBacklog {
+    if backlog.lag.is_some() {
+        return backlog;
+    }
+    match xlen() {
+        Ok(length) => backlog.with_length(length),
+        Err(_) => backlog,
     }
 }
 
@@ -810,12 +828,18 @@ fn parse_backlog(reply: &Value, group: &str) -> Result<Option<GroupBacklog>> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
     use std::time::Duration;
 
     use redis::{Arg, Cmd, Value};
 
-    use super::{Commands, is_no_such_key, is_nogroup, parse_backlog, parse_read};
-    use crate::entry::{EntryId, GroupBacklog};
+    use super::{Commands, RedisStreams, is_no_such_key, is_nogroup, parse_backlog, parse_read, with_estimate};
+    use crate::entry::{EntryId, GroupBacklog, Waiting};
+    use crate::error::Error;
+    use crate::streams::Streams;
 
     /// A command's arguments as text, the command's name first.
     fn args(cmd: &Cmd) -> Vec<String> {
@@ -1047,6 +1071,154 @@ mod tests {
         let negative = Value::Array(vec![flat_row(&[("name", text("g")), ("pending", Value::Int(-1))])]);
         assert!(parse_backlog(&negative, "g").is_err());
         assert!(parse_backlog(&Value::Int(1), "g").is_err());
+    }
+
+    #[test]
+    fn waiting_is_the_lag_when_given_and_an_estimate_from_the_length_otherwise() {
+        // The lag given: no length is asked for, and the lag is exact.
+        let mut asked = false;
+        let exact = with_estimate(GroupBacklog::new(64, Some(1_203)), || {
+            asked = true;
+            Ok(10_000)
+        });
+        assert!(!asked, "no XLEN when the server gives a lag");
+        assert_eq!(exact, GroupBacklog::new(64, Some(1_203)));
+        assert_eq!(exact.waiting(), Some(Waiting::Exact(1_203)));
+        // An exact 0 stays exact: the length never overrides it.
+        let drained = with_estimate(GroupBacklog::new(0, Some(0)), || Ok(1));
+        assert_eq!(drained.waiting(), Some(Waiting::Exact(0)));
+        // No lag, the length read: the length less the pending entries...
+        let estimate = with_estimate(GroupBacklog::new(64, None), || Ok(10_950));
+        assert_eq!(estimate, GroupBacklog::new(64, None).with_length(10_950));
+        assert_eq!(estimate.waiting(), Some(Waiting::Estimate(10_886)));
+        // ...never below 0, when trimmed entries left more pending than the stream holds...
+        let clamped = with_estimate(GroupBacklog::new(64, None), || Ok(9));
+        assert_eq!(clamped.waiting(), Some(Waiting::Estimate(0)));
+        // ...and no length when `XLEN` fails: the backlog is still read, with no figure.
+        let refused = with_estimate(GroupBacklog::new(64, None), || {
+            Err(Error::Redis(
+                "NOPERM no permissions to run the 'xlen' command".to_owned(),
+            ))
+        });
+        assert_eq!(refused, GroupBacklog::new(64, None));
+        assert_eq!(refused.waiting(), None);
+    }
+
+    /// A server that answers `XINFO GROUPS` and `XLEN` as told, `+OK` to anything else (the
+    /// client's `CLIENT SETINFO` on connecting), and records every command it was sent.
+    struct FakeServer {
+        url: String,
+        seen: Arc<Mutex<Vec<Vec<String>>>>,
+    }
+
+    impl FakeServer {
+        fn start(xinfo: &'static [u8], xlen: &'static [u8]) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("a local port");
+            let url = format!("redis://{}", listener.local_addr().expect("an address"));
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let record = Arc::clone(&seen);
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { return };
+                    let record = Arc::clone(&record);
+                    thread::spawn(move || serve(stream, &record, xinfo, xlen));
+                }
+            });
+            Self { url, seen }
+        }
+
+        /// The commands sent, each as its name and arguments, without the client's own setup.
+        fn seen(&self) -> Vec<Vec<String>> {
+            let seen = self.seen.lock().expect("not poisoned");
+            seen.iter().filter(|cmd| cmd[0] != "CLIENT").cloned().collect()
+        }
+    }
+
+    fn serve(stream: TcpStream, seen: &Mutex<Vec<Vec<String>>>, xinfo: &[u8], xlen: &[u8]) {
+        let mut writer = stream.try_clone().expect("a second handle");
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        let mut read_line = |reader: &mut BufReader<TcpStream>| {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => None,
+                Ok(_) => Some(line.trim_end().to_owned()),
+            }
+        };
+        while let Some(header) = read_line(&mut reader) {
+            let count: usize = header.trim_start_matches('*').parse().expect("an array of arguments");
+            let mut args = Vec::new();
+            for _ in 0..count {
+                let length = read_line(&mut reader).expect("a length");
+                let length: usize = length.trim_start_matches('$').parse().expect("a bulk length");
+                let mut arg = vec![0; length + 2];
+                reader.read_exact(&mut arg).expect("the argument");
+                args.push(String::from_utf8_lossy(&arg[..length]).into_owned());
+            }
+            let reply: &[u8] = match args[0].to_ascii_uppercase().as_str() {
+                "XINFO" => xinfo,
+                "XLEN" => xlen,
+                _ => b"+OK\r\n",
+            };
+            seen.lock().expect("not poisoned").push(args);
+            if writer.write_all(reply).is_err() {
+                return;
+            }
+        }
+    }
+
+    /// `XINFO GROUPS` with one group `g`, 64 pending and the given `lag` field, over RESP2.
+    const XINFO_LAG: &[u8] = b"*1\r\n*6\r\n$4\r\nname\r\n$1\r\ng\r\n$7\r\npending\r\n:64\r\n$3\r\nlag\r\n:1203\r\n";
+    const XINFO_NIL_LAG: &[u8] = b"*1\r\n*6\r\n$4\r\nname\r\n$1\r\ng\r\n$7\r\npending\r\n:64\r\n$3\r\nlag\r\n$-1\r\n";
+    const XINFO_NO_LAG: &[u8] = b"*1\r\n*4\r\n$4\r\nname\r\n$1\r\ng\r\n$7\r\npending\r\n:64\r\n";
+
+    fn backlog(server: &FakeServer) -> crate::Result<Option<GroupBacklog>> {
+        let streams = RedisStreams::open(&server.url)?
+            .timeout(Duration::from_secs(5))
+            .with_key_prefix("app_");
+        streams.group_backlog("tasks", "g")
+    }
+
+    #[test]
+    fn a_backlog_with_a_lag_sends_no_xlen() {
+        let server = FakeServer::start(XINFO_LAG, b":10950\r\n");
+        let backlog = backlog(&server).expect("a backlog").expect("the group");
+        assert_eq!(backlog, GroupBacklog::new(64, Some(1_203)));
+        assert_eq!(backlog.waiting(), Some(Waiting::Exact(1_203)));
+        assert_eq!(server.seen(), vec![vec!["XINFO", "GROUPS", "app_tasks"]]);
+    }
+
+    #[test]
+    fn a_backlog_with_a_nil_or_missing_lag_reads_the_length_of_the_prefixed_stream() {
+        for xinfo in [XINFO_NIL_LAG, XINFO_NO_LAG] {
+            let server = FakeServer::start(xinfo, b":10950\r\n");
+            let backlog = backlog(&server).expect("a backlog").expect("the group");
+            assert_eq!(backlog, GroupBacklog::new(64, None).with_length(10_950));
+            assert_eq!(backlog.waiting(), Some(Waiting::Estimate(10_886)));
+            assert_eq!(
+                server.seen(),
+                vec![vec!["XINFO", "GROUPS", "app_tasks"], vec!["XLEN", "app_tasks"]]
+            );
+        }
+        // Fewer entries than pending, after a trim: an estimate of 0, never an underflow.
+        let server = FakeServer::start(XINFO_NIL_LAG, b":9\r\n");
+        let backlog = backlog(&server).expect("a backlog").expect("the group");
+        assert_eq!(backlog.waiting(), Some(Waiting::Estimate(0)));
+    }
+
+    #[test]
+    fn a_refused_xlen_leaves_a_readable_backlog_without_a_length() {
+        let refusals: [&[u8]; 2] = [
+            b"-NOPERM User app has no permissions to run the 'xlen' command\r\n",
+            b"+not a count\r\n",
+        ];
+        for refusal in refusals {
+            let server = FakeServer::start(XINFO_NIL_LAG, refusal);
+            let backlog = backlog(&server).expect("a backlog").expect("the group");
+            assert_eq!(backlog, GroupBacklog::new(64, None));
+            assert_eq!(backlog.waiting(), None);
+            assert_eq!(server.seen().len(), 2, "XLEN was sent and failed");
+        }
     }
 
     #[test]

@@ -215,7 +215,10 @@ fn the_first_document_has_every_field_in_order_and_no_interval_rates_or_times() 
         document["totals"],
         json!({"sets": 2, "records": 300, "changes_held": 0, "ready": 1, "not_ready": 1})
     );
-    assert_eq!(document["backlog"], json!({"waiting": 0, "pending": 0}));
+    assert_eq!(
+        document["backlog"],
+        json!({"waiting": 0, "waiting_exact": true, "pending": 0, "length": 0})
+    );
     running.stop();
 }
 
@@ -381,7 +384,11 @@ fn counts_and_totals_are_those_of_the_results_written_on_both_lanes() {
     }
     assert_eq!(last["bulk"]["rate_per_s"], 0.0, "{last}");
     // Stopped, every task acknowledged: nothing waits or is pending...
-    assert_eq!(last["backlog"], json!({"waiting": 0, "pending": 0}), "{last}");
+    assert_eq!(
+        last["backlog"],
+        json!({"waiting": 0, "waiting_exact": true, "pending": 0, "length": 0}),
+        "{last}"
+    );
 }
 
 /// The id and value of the record at `position`.
@@ -440,7 +447,11 @@ fn the_backlog_counts_what_waits_and_is_null_when_it_cant_be_read() {
         "waiting_workers",
     );
     file.write(meter.sample(), StatsState::Running).expect("written");
-    assert_eq!(read_document(&path)["backlog"], json!({"waiting": 3, "pending": 0}));
+    // The double always knows the lag, and reads the length too.
+    assert_eq!(
+        read_document(&path)["backlog"],
+        json!({"waiting": 3, "waiting_exact": true, "pending": 0, "length": 3})
+    );
 
     // ...and a group that doesn't exist: the document is written, without a backlog.
     let path = scratch.0.join("none.json");
@@ -451,6 +462,42 @@ fn the_backlog_counts_what_waits_and_is_null_when_it_cant_be_read() {
     );
     file.write(meter.sample(), StatsState::Running).expect("written");
     assert!(read_document(&path)["backlog"].is_null());
+    running.stop();
+}
+
+#[test]
+fn the_backlog_is_exact_estimated_or_unknown_as_the_server_allows() {
+    let set = SetDir::new();
+    set.publish("s1", &records::<u64>(&mut Rng::new(65), 10));
+    let (empty, state) = (SetDir::new(), TempDir::new());
+    let streams: Arc<dyn Streams> = Arc::new(MemoryStreams::new());
+    let mut config = config();
+    config.worker.concurrency = 1;
+    let running = start(config, catalog(&set, &empty, &state.0), &streams);
+    let sample = running.server.meter().sample();
+    let backlog = |backlog: Option<GroupBacklog>| {
+        let text = stats_document(&sample, None, StatsState::Running, backlog);
+        serde_json::from_str::<Json>(&text).expect("JSON")["backlog"].clone()
+    };
+    // The server's lag: exact, and no length read...
+    assert_eq!(
+        backlog(Some(GroupBacklog::new(64, Some(1_203)))),
+        json!({"waiting": 1_203, "waiting_exact": true, "pending": 64, "length": null})
+    );
+    // ...no lag, the length read: the estimate, marked as one...
+    assert_eq!(
+        backlog(Some(GroupBacklog::new(64, None).with_length(10_950))),
+        json!({"waiting": 10_886, "waiting_exact": false, "pending": 64, "length": 10_950})
+    );
+    // ...never below 0, when more is pending than the stream holds...
+    assert_eq!(backlog(Some(GroupBacklog::new(64, None).with_length(9)))["waiting"], 0);
+    // ...no lag and no length (`XLEN` refused): the pending count alone...
+    assert_eq!(
+        backlog(Some(GroupBacklog::new(64, None))),
+        json!({"waiting": null, "waiting_exact": false, "pending": 64, "length": null})
+    );
+    // ...and nothing read at all: no backlog.
+    assert!(backlog(None).is_null());
     running.stop();
 }
 
@@ -733,7 +780,9 @@ fn no_name_path_stream_task_id_value_id_or_error_text_reaches_the_file() {
         "ready",
         "not_ready",
         "waiting",
+        "waiting_exact",
         "pending",
+        "length",
     ]
     .into_iter()
     .chain(FIELDS)

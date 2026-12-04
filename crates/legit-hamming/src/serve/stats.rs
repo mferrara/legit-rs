@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use legit_streams::{GroupBacklog, Streams};
+use legit_streams::{GroupBacklog, Streams, Waiting};
 use serde::Serialize;
 
 use super::metrics::{self, Metrics, Name};
@@ -364,9 +364,14 @@ pub fn stats_document(
             ready: sample.totals.ready,
             not_ready: sample.totals.not_ready,
         },
-        backlog: backlog.map(|backlog| Backlog {
-            waiting: backlog.lag,
-            pending: backlog.pending,
+        backlog: backlog.map(|backlog| {
+            let waiting = backlog.waiting();
+            Backlog {
+                waiting: waiting.map(Waiting::count),
+                waiting_exact: waiting.is_some_and(Waiting::is_exact),
+                pending: backlog.pending,
+                length: backlog.length,
+            }
         }),
     };
     // Numbers and fixed words only, so serializing can't fail...
@@ -434,10 +439,15 @@ struct TotalsObject {
     not_ready: u64,
 }
 
+/// The stats document's `backlog`: `waiting` is the server's lag when it gives one and otherwise
+/// the estimate from the stream's length, `waiting_exact` says which, and `length` is the stream's
+/// length when it was read.
 #[derive(Serialize)]
 struct Backlog {
     waiting: Option<u64>,
+    waiting_exact: bool,
     pending: u64,
+    length: Option<u64>,
 }
 
 /// `value` rounded to `places` decimal places.

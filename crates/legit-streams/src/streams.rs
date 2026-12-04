@@ -444,16 +444,22 @@ pub trait Streams: Send + Sync + fmt::Debug {
     /// implementation can't tell, which is the default for an implementation written before this
     /// method.
     ///
+    /// When the server gives no lag, [`RedisStreams`](crate::RedisStreams) also sends
+    /// `XLEN stream` and sets [`GroupBacklog::length`], so that [`GroupBacklog::waiting`] can give
+    /// an estimate, marked as one; when the server gives a lag, it sends nothing more. A refused
+    /// or failed `XLEN` leaves the length `None`, never an error.
+    ///
     /// Nothing in this crate calls it: it's for a caller that reports on a group, such as a
     /// worker's status page, and it should be called off the path that runs tasks.
     ///
     /// # Errors
     ///
     /// [`Error::NoGroup`](crate::Error::NoGroup) when the stream or the group doesn't exist, and
-    /// [`Error::Redis`](crate::Error::Redis) when the server refuses it or can't be reached.
+    /// [`Error::Redis`](crate::Error::Redis) when the server refuses `XINFO GROUPS` or can't be
+    /// reached.
     ///
     /// ```
-    /// use legit_streams::{GroupBacklog, MemoryStreams, Streams};
+    /// use legit_streams::{GroupBacklog, MemoryStreams, Streams, Waiting};
     ///
     /// let streams = MemoryStreams::new();
     /// streams.xgroup_create("s", "g")?;
@@ -461,7 +467,9 @@ pub trait Streams: Send + Sync + fmt::Debug {
     ///     streams.xadd("s", &[(b"k".as_slice(), b"v".as_slice())])?;
     /// }
     /// streams.xreadgroup("s", "g", "c", 1, None)?;
-    /// assert_eq!(streams.group_backlog("s", "g")?, Some(GroupBacklog::new(1, Some(2))));
+    /// let backlog = streams.group_backlog("s", "g")?.expect("the double always tells");
+    /// assert_eq!(backlog, GroupBacklog::new(1, Some(2)).with_length(3));
+    /// assert_eq!(backlog.waiting(), Some(Waiting::Exact(2)));
     /// # Ok::<(), legit_streams::Error>(())
     /// ```
     fn group_backlog(&self, stream: &str, group: &str) -> Result<Option<GroupBacklog>> {

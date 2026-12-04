@@ -66,7 +66,7 @@ echo '{"id": "cat", "path": "cat.jpg", "options": {"format": 1, "definitions": [
 ```
 
 ```json
-{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.5","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
+{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.6","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
 ```
 
 Store each `value` as it is: it names its definition and parses back with `legit-hashes`. (Long
@@ -191,7 +191,7 @@ Each entry of `hashes` is one of:
 A complete error line:
 
 ```json
-{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.5","hashes":"0.2.1","decoder":"image 0.25.10"}}
+{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.6","hashes":"0.2.1","decoder":"image 0.25.10"}}
 ```
 
 ### Damaged files
@@ -326,7 +326,7 @@ go on.
 ```json
 {
   "format": 1,
-  "runner": {"name": "legit-hasher", "version": "0.1.5", "hashes": "0.2.1", "decoder": "image 0.25.10"},
+  "runner": {"name": "legit-hasher", "version": "0.1.6", "hashes": "0.2.1", "decoder": "image 0.25.10"},
   "definitions": [
     {"id": "pdq-v1", "input": "rgba", "bits": 256, "returns": ["value", "quality", "chunk_keys"], "parameters": ["chunk_keys"]},
     {"id": "minhash-v1", "input": "text", "values": 128, "returns": ["value", "empty", "band_keys"], "parameters": ["shingle", "tokens", "band_keys"]}
@@ -561,7 +561,7 @@ The result is a flat map: `task_id` `app_1`, `status` `success`, the echoed `mod
 `model_id`, `task_name` and `model_name`, `worker_id`, `processing_ms`, and `result`:
 
 ```json
-{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.5","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
+{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.6","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
 ```
 
 `legit-streams`' `producer` example sends tasks of this kind from Rust too.
@@ -916,7 +916,7 @@ read, such as a metrics agent or a status page, without parsing the log. Without
 is written.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.5","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":1203,"pending":64}}
+{"format":1,"program":"legit-hasher","version":"0.1.6","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":10886,"waiting_exact":false,"pending":64,"length":10950}}
 ```
 
 Every count is since the worker started.
@@ -936,13 +936,40 @@ Every count is since the worker started.
 | `….median_ms`, `….p95_ms` | The median and 95th percentile of the time the worker spent on each task answered in the interval, as its result's `processing_ms` reports it in whole milliseconds, read here to the microsecond. Both are accurate to within 10%: they come from fixed buckets, none wider than 10% of its lower bound, from 0.01 ms to 10 minutes. `null` when no task was answered in the interval. |
 | `fetch` | The heartbeat's `fetched`, `fetched_bytes`, `connections_opened`, `connections_reused` and `connect_retries`. |
 | `definitions` | For each definition, how many values it has computed without an error, both lanes together. A definition no task has asked for is absent; one asked for that has only failed, or only in tasks that failed before hashing, such as on a fetch or a decode, is `0`. |
-| `backlog` | The bulk task stream's group, as `XINFO GROUPS` reports it: `waiting`, the tasks not yet delivered to any worker, and `pending`, those delivered and not yet answered, by every worker of the group. Read once a document, on a connection of its own and never one a task uses, for at most 2 s; `null` when it couldn't be read, and `waiting` alone is `null` when the server doesn't report it (before Redis 7.0, or after tasks were deleted unread). |
+| `backlog` | The bulk task stream's group, read with `XINFO GROUPS`: `waiting`, the tasks not yet delivered to any worker; `waiting_exact`, `true` when `waiting` is the server's own count (the group's `lag`) and `false` when it is an estimate or `null`; `pending`, the tasks delivered and not yet answered, by every worker of the group; and `length`, the stream's length when it was read, which is only when the server gave no lag, else `null`. Without a lag, `waiting` is the estimate `length` less `pending`, never below 0, and `null` only when the length couldn't be read either. Read once a document, on a connection of its own and never one a task uses, for at most 2 s; `backlog` is `null` when it couldn't be read. |
 
 `rate_per_s`, `median_ms` and `p95_ms` are `null` in the first document. The file never holds a
 stream, group, consumer, key prefix, host or application name, a URL or an address, an error's
 text, a hash, a `model_type` or an allowlist entry: numbers only, apart from `program`, `version`,
 `state` and the definitions' ids. Reading the backlog needs `xinfo` on the task stream for the
-worker's Redis user.
+worker's Redis user, and the estimate needs `xlen` there too; without `xlen`, `waiting` is `null`
+whenever the server gives no lag.
+
+**When `waiting` is an estimate.** Redis stops reporting a group's lag when the entry the group was
+delivered last is deleted while an older entry is still in the stream, and if the group reads again
+before the older entries go, it keeps not reporting it; it also stops when an entry not yet
+delivered is deleted. It reports the lag again once the group reads with nothing older left in the
+stream, or reaches the end of the stream. The section "A group's backlog" of
+[`legit-streams`' README](https://crates.io/crates/legit-streams) gives the run on Redis 8.0.5 this
+comes from, and the cases in full. A worker running many tasks meets the first case by itself:
+while every job is busy it isn't reading, so when the newest task it took is the first to finish,
+that task is deleted while it is still the group's last delivered, and the next read follows. On a
+busy worker whose tasks finish out of order, `waiting_exact` is normally `false`.
+
+The estimate is right for a stream that this worker's group alone reads and whose tasks are deleted
+as they are answered, as this worker does. It is off in four cases: tasks answered and not yet
+deleted count as waiting (high by at most the tasks finishing at that instant); a worker that died
+between the acknowledgement and the delete leaves its entry for good (one too high from then on,
+which is why an estimate never says the stream is drained, and Redis then stops reporting the lag
+at the next task, even with one job, until the group reaches the end of the stream); tasks trimmed or deleted while pending
+leave `pending` above what the stream holds (low, and floored at 0); and a second group on the
+stream makes it meaningless. The worker doesn't try to keep the lag: holding back the delete of the
+newest task it took until it takes a newer one would change when entries leave the stream, and is
+left for a later version.
+
+Seen on a production machine: a worker with 64 jobs reported exact figures for hours and then no lag
+at all, with no restart in between, while a producer kept the stream between about 3,000 and 16,000
+entries deep; the group never reached the end of the stream, so the figure did not come back.
 
 Each write is whole: the document goes to `PATH` with `.tmp` added, in the same directory, and is
 renamed over `PATH`, so a reader never sees half of one. The file has mode 0644. A write that
@@ -997,7 +1024,7 @@ times. The log has no line per task, and gets none. Without the flag nothing is 
 nothing is recorded.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.5","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
+{"format":1,"program":"legit-hasher","version":"0.1.6","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
 ```
 
 | Field | What it is |
@@ -1188,7 +1215,7 @@ the order they are installed. It doesn't repeat what
 The names are examples: the allowed host `images.example.com`, the Redis unit `streams-redis` on
 port 6390, the private address `192.0.2.10`, the events group `legit-hasher-events`. The commands
 are for Debian and Ubuntu, run as root, from the crate's own directory: `cargo install` (below)
-leaves its source in cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hasher-0.1.5/`.
+leaves its source in cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hasher-0.1.6/`.
 `legit-hamming` ships the same two Redis files, and one Redis may serve both kinds of worker.
 
 ### Redis
@@ -1247,7 +1274,7 @@ been written or tested yet.
 ### Installing the program
 
 ```sh
-cargo install --locked legit-hasher --version 0.1.5 --features serve --root /usr/local
+cargo install --locked legit-hasher --version 0.1.6 --features serve --root /usr/local
 ```
 
 Keep the release before it for a rollback: for example, install each release under its own
@@ -1316,13 +1343,15 @@ Pause the producer, then check that the worker has drained (exit status 0 means 
 
 ```sh
 jq -e '.state == "running" and (now - .at) < 90 and .in_flight == 0
-       and .backlog != null and .backlog.waiting != null
+       and .backlog != null and .backlog.waiting != null and .backlog.waiting_exact == true
        and .backlog.waiting == 0 and .backlog.pending == 0' /run/legit-hasher/stats.json
 ```
 
 It needs the stats file and `jq`, and a producer paused first. It is strict on purpose: a backlog
 that couldn't be read (`null`) is not an empty one, and a stats file older than three heartbeats
-means the worker isn't writing it. Drain because on `SIGTERM` a worker releases what it hasn't
+means the worker isn't writing it. It passes on the server's own count only: an estimate can read 0
+or stay above 0 for reasons that have nothing to do with the queue, while a drained group's lag is
+an exact 0. Drain because on `SIGTERM` a worker releases what it hasn't
 finished within the grace, and each release counts toward the contract's delivery limit of three:
 repeated restarts under load end tasks as `max_deliveries_exceeded`, and with one worker nothing
 else takes them meanwhile.
@@ -1519,6 +1548,16 @@ connection by scheme, host, port and user, and takes back only one whose respons
 end. No test reaches another machine.
 
 ## Changes
+
+### 0.1.6
+
+The stats file's `backlog` gains `waiting_exact` and `length`. When Redis reports no lag, which a
+busy worker whose tasks finish out of order causes by itself, `waiting` is now an estimate from the
+stream's length, where it was `null`, and `waiting_exact` is `false`; with a lag, `waiting` is as
+before and `waiting_exact` is `true`. The drain check in
+[Before restarting the worker](#before-restarting-the-worker) now requires `waiting_exact`. The
+format stays `1`: these are added fields. Reading the estimate needs `xlen` on the task stream.
+Built on `legit-streams` 0.1.4. Nothing else changes.
 
 ### 0.1.5
 

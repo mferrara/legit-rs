@@ -1429,7 +1429,7 @@ covers the interval since the last one in the file. A `PATH` whose directory doe
 `serve` before it starts, with exit status 2.
 
 ```json
-{"format":1,"program":"legit-hamming","version":"0.1.3","state":"running","started_at":1796212800,
+{"format":1,"program":"legit-hamming","version":"0.1.4","state":"running","started_at":1796212800,
  "at":1796216400,"uptime_s":3600,"interval_s":30.001,"in_flight":1,
  "bulk":{"answered":1210,"failed":3,"rate_per_s":0.4,"median_us":48100,"p95_us":131000,"p99_us":262000},
  "fast":{"answered":902116,"failed":12,"rate_per_s":251.37,"median_us":281,"p95_us":529,"p99_us":861},
@@ -1437,7 +1437,7 @@ covers the interval since the last one in the file. A `PATH` whose directory doe
           "stats":{"answered":120,"failed":0},"append":{"answered":61,"failed":0},
           "replace":{"answered":130,"failed":0},"remove":{"answered":10,"failed":0}},
  "totals":{"sets":2,"records":90001200,"changes_held":5572,"ready":2,"not_ready":0},
- "backlog":{"waiting":0,"pending":1}}
+ "backlog":{"waiting":0,"waiting_exact":true,"pending":1,"length":null}}
 ```
 
 It is written as one line; it is broken here to be read.
@@ -1493,10 +1493,40 @@ and `changes_held`, the changes held over them, ids with a changed value and ids
 replay drops it, so `changes_held` can fall at a swap or a restart with no change made.
 
 `backlog` is read with a connection of its own, never one a worker uses, and waited for at most
-2 s: `waiting`, the entries of the bulk stream not yet delivered to the group (`null` when Redis
-doesn't say: before 7.0, or once entries the group hasn't read were trimmed), and `pending`, those
-delivered to a worker of the group and not yet acknowledged. A read still running at the next
-write is waited for, not started again.
+2 s: `waiting`, the entries of the bulk stream not yet delivered to the group; `waiting_exact`,
+`true` when `waiting` is Redis's own count (the group's lag) and `false` when it is an estimate or
+`null`; `pending`, those delivered to a worker of the group and not yet acknowledged; and `length`,
+the stream's length when it was read, which is only when Redis gave no lag, else `null`. Without a
+lag, `waiting` is the estimate `length` less `pending`, never below 0, and `null` only when the
+length couldn't be read either (it needs `xlen` on the bulk stream, beside `xinfo`). A read still
+running at the next write is waited for, not started again.
+
+Redis stops reporting a group's lag when the entry the group was delivered last is deleted while an
+older entry is still in the stream, and if the group reads again before the older entries go, it
+keeps not reporting it; it also stops when an entry not yet delivered is deleted. It reports the
+lag again once the group reads with nothing older left in the stream, or reaches the end of the
+stream. The section "A group's backlog" of
+[`legit-streams`' README](https://crates.io/crates/legit-streams) gives the run on Redis 8.0.5 this
+comes from, and the cases in full. With `--jobs` above 1, a worker meets the first case by itself
+when the newest task it took is the first to finish, and on a busy worker whose tasks finish out of
+order `waiting_exact` is normally `false`. At `--jobs 1`, each task is deleted before the next is
+read, and the lag is kept, unless an entry was left behind for good as below.
+
+The estimate is right for a stream that this worker's group alone reads and whose tasks are deleted
+as they are answered, as this worker does. It is off in four cases: tasks answered and not yet
+deleted count as waiting (high by at most the tasks finishing at that instant); a worker that died
+between the acknowledgement and the delete leaves its entry for good (one too high from then on,
+which is why an estimate never says the stream is drained, and Redis then stops reporting the lag
+at the next task, even at `--jobs 1`, until the group reaches the end of the stream); tasks
+trimmed or deleted while pending leave `pending` above what the stream holds (low, and floored at
+0); and a second group on the stream makes it meaningless. The worker doesn't try to keep the lag:
+holding back the delete of the newest task it took until it takes a newer one would change when
+entries leave the stream, and is left for a later version.
+
+Seen on a production machine, on another worker built on `legit-streams`: with 64 jobs it reported
+exact figures for hours and then no lag at all, with no restart in between, while a producer kept
+the stream between about 3,000 and 16,000 entries deep; the group never reached the end of the
+stream, so the figure did not come back.
 
 The document holds numbers, those fixed words and nothing else. Never in it: the name of an index,
 a subset or a snapshot; a path; the name of a stream, a group or a consumer; the key prefix; a
@@ -1573,7 +1603,7 @@ what [Running it as a service](#running-it-as-a-service), [A first run](#a-first
 The names are examples: the index `images-pdq`, the upload user `hamming-inbox`, the Redis unit
 `streams-redis` on port 6390, the private address `192.0.2.10`. The commands are for Debian and
 Ubuntu, run as root, from the crate's own directory: `cargo install` (below) leaves its source in
-cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hamming-0.1.3/`. `legit-hasher` ships the
+cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hamming-0.1.4/`. `legit-hasher` ships the
 same two Redis files, and one Redis may serve both kinds of worker.
 
 ### Redis
@@ -1633,7 +1663,7 @@ access-control list for these workers has been written or tested yet.
 ### Installing the program
 
 ```sh
-cargo install --locked legit-hamming --version 0.1.3 --features serve --root /usr/local
+cargo install --locked legit-hamming --version 0.1.4 --features serve --root /usr/local
 ```
 
 Keep the release before it for a rollback: for example, install each release under its own
@@ -1808,13 +1838,15 @@ Pause the producer, then check that the worker has drained (exit status 0 means 
 
 ```sh
 jq -e '.state == "running" and (now - .at) < 90 and .in_flight == 0
-       and .backlog != null and .backlog.waiting != null
+       and .backlog != null and .backlog.waiting != null and .backlog.waiting_exact == true
        and .backlog.waiting == 0 and .backlog.pending == 0' /run/legit-hamming/stats.json
 ```
 
 It needs the stats file and `jq`, and a producer paused first. It is strict on purpose: a backlog
 that couldn't be read (`null`) is not an empty one, and a stats file older than three heartbeats
-means the worker isn't writing it. Drain because on `SIGTERM` a worker releases what it hasn't
+means the worker isn't writing it. It passes on Redis's own count only: an estimate can read 0 or
+stay above 0 for reasons that have nothing to do with the queue, while a drained group's lag is an
+exact 0. Drain because on `SIGTERM` a worker releases what it hasn't
 finished within the grace, and each release counts toward the delivery limit of three: repeated
 restarts under load end tasks as `max_deliveries_exceeded`, and with one worker nothing else takes
 them meanwhile.
@@ -1909,6 +1941,15 @@ the script runs; on other systems the suite checks the unit files and the exampl
 not run the script.
 
 ## Changes
+
+### 0.1.4
+
+The stats file's `backlog` gains `waiting_exact` and `length`. When Redis reports no lag, `waiting`
+is now an estimate from the stream's length, where it was `null`, and `waiting_exact` is `false`;
+with a lag, `waiting` is as before and `waiting_exact` is `true`. The drain check in
+[Before restarting the worker](#before-restarting-the-worker) now requires `waiting_exact`. The
+format stays `1`: these are added fields. Reading the estimate needs `xlen` on the bulk stream.
+Built on `legit-streams` 0.1.4. Nothing else changes.
 
 ### 0.1.3
 

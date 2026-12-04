@@ -21,8 +21,9 @@ server-side scripts that call `xpending` and `xclaim`), and `xadd` on the result
 worker also needs `expire` on the reply keys; a fast caller needs `xadd` on the fast task stream
 and `xread`, `xdel` and `del`. A producer needs `xadd` and `xlen` on its task stream; a result
 reader needs `xreadgroup`, `xack`, `xdel`, `xgroup`, `xautoclaim` and `xpending` on its result
-stream. `xinfo` on the task stream is needed only by a caller of `Streams::group_backlog`: no
-worker, producer or reader of this crate calls it by itself.
+stream. `xinfo` on the task stream is needed only by a caller of `Streams::group_backlog`, and so
+is `xlen`, which it sends only when the server reports no lag and can do without: no worker,
+producer or reader of this crate calls it by itself.
 
 ## Installation
 
@@ -447,6 +448,91 @@ on the same `Streams`, call `Streams::xpending_consumer(stream, group, consumer,
 returns nothing, `Streams::xgroup_delconsumer(stream, group, consumer)`, as the workers do when
 they stop.
 
+## A group's backlog
+
+`Streams::group_backlog(stream, group)` reads how much work a consumer group hasn't finished, for a
+status page or a producer's pace, off the path that runs tasks. Its `GroupBacklog` holds `pending`,
+the entries delivered to a consumer and not yet acknowledged; `lag`, the server's own count of the
+entries not yet delivered, from `XINFO GROUPS`; and `length`, the stream's length when it was read.
+`GroupBacklog::waiting` is the figure to use: `Waiting::Exact` with the lag when the server gives
+one; otherwise `Waiting::Estimate`, the length less the pending entries and never below 0; `None`
+when neither could be read. The lag always wins over the estimate.
+
+```rust
+use legit_streams::{GroupBacklog, MemoryStreams, Streams, Waiting};
+
+fn main() -> legit_streams::Result<()> {
+    let streams = MemoryStreams::new();
+    streams.xgroup_create("images", "images_workers")?;
+    for _ in 0..3 {
+        streams.xadd("images", &[(b"url".as_slice(), b"https://example.com/1.jpg".as_slice())])?;
+    }
+    streams.xreadgroup("images", "images_workers", "worker-a", 1, None)?;
+    let backlog = streams.group_backlog("images", "images_workers")?.expect("the double always tells");
+    assert_eq!(backlog.waiting(), Some(Waiting::Exact(2)));
+
+    // What a server without a lag gives: 64 pending in a stream of 10,950 entries.
+    let estimated = GroupBacklog::new(64, None).with_length(10_950);
+    assert_eq!(estimated.waiting(), Some(Waiting::Estimate(10_886)));
+    assert!(!estimated.waiting().is_some_and(Waiting::is_exact));
+    Ok(())
+}
+```
+
+`RedisStreams` sends `XLEN` only when `XINFO GROUPS` gives no lag, after it and not atomically with
+it. When `XLEN` is refused, as by an access-control list without it, or fails, the backlog comes back
+without a length and `waiting` is `None`: never an error. `MemoryStreams` always knows the lag, and
+reads the length too.
+
+**When the server stops reporting the lag.** Measured on Redis 8.0.5, with `XINFO GROUPS` after
+each step. The lag turned nil in two cases, and in no other that was tried:
+
+- The entry the group was delivered last was deleted while an older entry was still in the stream.
+  The lag is nil from that delete. If the group then reads again before every older entry is gone,
+  the server loses its count of the entries the group has read (`entries-read` turns nil too), and
+  the lag stays nil after that, but for a moment when the group's last-delivered entry happens to be
+  the stream's first. If the older entries go first, the lag comes back with nothing lost.
+  The older entry need not be pending: one left behind for good, acknowledged and never deleted,
+  does the same, so on such a stream even a consumer taking one entry at a time, in order, lost the
+  count at its second entry.
+- An entry the group hadn't been delivered yet was deleted with `XDEL`: nil at once, and while the
+  group read on towards it.
+
+A lost count came back, exact, at the group's first read made when nothing older than what it read
+was left in the stream (its pending list empty, everything before deleted), or when the group read
+the stream's last entry. A drained group's lag is an exact 0 again. The lag was kept when entries
+behind the group's last-delivered one were deleted, in any order; when a consumer deleted each
+batch whole before reading the next, over 400 batches with the stream down to a handful of entries
+or empty; and across trims: `XTRIM MINID` below the group's position, pending entries included, and
+`XTRIM MAXLEN` cutting entries not yet delivered, after which the lag counts what is left.
+
+A `Worker` running several tasks meets the first case by itself. While every job is busy it isn't
+reading, so when the newest task it took is the first to finish, that task's entry is deleted while
+it is still the group's last-delivered one, and the worker's next read loses the count. Run with
+four jobs and one quick task among slow ones, the crate's `Worker` did exactly that, and the count
+came back when its four jobs finished together. So a busy worker whose tasks finish out of order
+loses the count sooner or later, and the count stays lost until its pending list empties or the
+group catches up with the end of the stream. The worker doesn't try to avoid this: holding back the
+delete of the newest entry until a newer one is delivered would change when entries leave the
+stream.
+
+**When the estimate is right and when it is wrong.** It is right for a stream that one consumer
+group reads and whose workers delete what they acknowledge, as `Worker` and `FastWorker` do. It is
+off when:
+
+- entries are acknowledged and not yet deleted: they are counted, so it runs high by at most the
+  tasks finishing at that instant, and corrects itself;
+- a worker died between the acknowledgement and the delete: the entry stays in the stream for good,
+  never delivered again, and the estimate is one too high from then on. A drained group's lag is
+  then an exact 0 while the length is 1, which is why an estimate must never decide that a stream
+  is drained: only an exact 0 says so. Such an entry also makes the server lose its count at the
+  next delete, as above, until the group reaches the end of the stream;
+- entries were trimmed, by a producer's `MAXLEN` or `MINID` or an operator, or deleted while
+  pending: they stay in the pending list until acknowledged, so pending can exceed what the stream
+  holds, hence the floor at 0, and the estimate can run low;
+- a second consumer group reads the stream: the length then counts that group's unfinished work
+  too, and the estimate means nothing.
+
 ## Fast lane
 
 The bulk lane suits work nobody waits for: a task may sit behind others, or behind a machine
@@ -673,9 +759,27 @@ against Redis 6.2. On one machine, with server and client together, a fast-lane 
 that answers at once took a median of about 0.2 ms and under 0.5 ms at the 99th percentile, over
 10,000 calls; a round trip measures the client, the server and the machine together, so expect
 other numbers elsewhere. The double always knows a group's lag, where a
-server answers nil once entries the group hasn't read have been deleted.
+server can answer nil: [A group's backlog](#a-groups-backlog) says when, as measured against Redis
+8.0.5. For 0.1.4, `RedisStreams::group_backlog` itself was run against that server, giving the
+lag, then the estimate once the lag was nil, then an exact 0 once drained, and a `Worker` with four
+jobs was run beside it; no other command changed, and the rest wasn't run again. In the tests,
+`RedisStreams::group_backlog` with a lag, with a nil or missing one, and with `XLEN` refused runs
+against a stand-in server that records the commands it is sent.
 
 ## Changes
+
+### 0.1.4
+
+`GroupBacklog` gains `length`, the stream's length when it was read, with `GroupBacklog::with_length`,
+and `GroupBacklog::waiting`, which gives `Waiting::Exact` with the server's lag or, when the server
+reports none, `Waiting::Estimate` from the length. `RedisStreams::group_backlog` sends `XLEN` when
+the lag is nil or missing, and only then; a refused `XLEN` leaves the length `None`.
+`MemoryStreams::group_backlog` sets the length too, so its answer is no longer equal to
+`GroupBacklog::new(pending, lag)`: a test that compares the double's whole `GroupBacklog` with
+`GroupBacklog::new(pending, lag)` now needs `.with_length(n)`, or should compare `waiting()` or the
+fields it cares about. [A group's backlog](#a-groups-backlog) says, from a run against Redis 8.0.5,
+when the server stops reporting the lag and when the estimate is off. No existing field changes
+meaning, and nothing changes in how tasks are read, leased, acknowledged or deleted.
 
 ### 0.1.3
 
