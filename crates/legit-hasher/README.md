@@ -66,7 +66,7 @@ echo '{"id": "cat", "path": "cat.jpg", "options": {"format": 1, "definitions": [
 ```
 
 ```json
-{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.4","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
+{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.5","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
 ```
 
 Store each `value` as it is: it names its definition and parses back with `legit-hashes`. (Long
@@ -79,7 +79,7 @@ One JSON object per line. Blank lines are skipped. A request has an `id`, exactl
 
 ```json
 {"id": "upload-90211344",
- "path": "/srv/media/90/21/1344.jpg",
+ "path": "/srv/images/90/21/1344.jpg",
  "options": {"format": 1,
              "orientation": "ignore",
              "definitions": [{"id": "pdq-v1", "chunk_keys": 16},
@@ -191,7 +191,7 @@ Each entry of `hashes` is one of:
 A complete error line:
 
 ```json
-{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.4","hashes":"0.2.1","decoder":"image 0.25.10"}}
+{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.5","hashes":"0.2.1","decoder":"image 0.25.10"}}
 ```
 
 ### Damaged files
@@ -291,7 +291,7 @@ them one after another.
 Any JSON encoder will do. With [jq](https://jqlang.org), from `find`:
 
 ```sh
-find /srv/media -type f \( -name '*.jpg' -o -name '*.jpeg' -o -name '*.png' \) \
+find /srv/images -type f \( -name '*.jpg' -o -name '*.jpeg' -o -name '*.png' \) \
   | jq -R -c '{id: ., path: ., options: {format: 1, definitions: [{id: "pdq-v1", chunk_keys: 16}, {id: "perceptual-v1", chunk_keys: 5}]}}' \
   > requests.jsonl
 ```
@@ -326,7 +326,7 @@ go on.
 ```json
 {
   "format": 1,
-  "runner": {"name": "legit-hasher", "version": "0.1.4", "hashes": "0.2.1", "decoder": "image 0.25.10"},
+  "runner": {"name": "legit-hasher", "version": "0.1.5", "hashes": "0.2.1", "decoder": "image 0.25.10"},
   "definitions": [
     {"id": "pdq-v1", "input": "rgba", "bits": 256, "returns": ["value", "quality", "chunk_keys"], "parameters": ["chunk_keys"]},
     {"id": "minhash-v1", "input": "text", "values": 128, "returns": ["value", "empty", "band_keys"], "parameters": ["shingle", "tokens", "band_keys"]}
@@ -561,7 +561,7 @@ The result is a flat map: `task_id` `app_1`, `status` `success`, the echoed `mod
 `model_id`, `task_name` and `model_name`, `worker_id`, `processing_ms`, and `result`:
 
 ```json
-{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.4","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
+{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.5","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
 ```
 
 `legit-streams`' `producer` example sends tasks of this kind from Rust too.
@@ -916,7 +916,7 @@ read, such as a metrics agent or a status page, without parsing the log. Without
 is written.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.4","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":1203,"pending":64}}
+{"format":1,"program":"legit-hasher","version":"0.1.5","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":1203,"pending":64}}
 ```
 
 Every count is since the worker started.
@@ -997,7 +997,7 @@ times. The log has no line per task, and gets none. Without the flag nothing is 
 nothing is recorded.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.4","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
+{"format":1,"program":"legit-hasher","version":"0.1.5","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
 ```
 
 | Field | What it is |
@@ -1162,6 +1162,245 @@ plane, has to:
   `image_data` makes a stream's depth its memory, so prefer `image_url` for anything but small
   images, and trim result streams nobody reads.
 
+## Deploying
+
+The files under `deploy/` set up one machine the way a production installation runs: a Redis of
+its own for the work streams, and one `legit-hasher serve` worker under systemd. The application
+runs on another machine: it sends tasks and reads results. A collector on the worker's machine may
+read the stats file, the events file or the events socket. This section walks through the files in
+the order they are installed. It doesn't repeat what
+[Running it under a supervisor](#running-it-under-a-supervisor), [Stats file](#stats-file),
+[Events file](#events-file), [Events socket](#events-socket), [Fetching by URL](#fetching-by-url),
+[Sizing a worker](#sizing-a-worker), [Security](#security) and
+[What a control plane still does](#what-a-control-plane-still-does) say.
+
+| File | Installed as |
+|---|---|
+| `deploy/redis/streams-redis.conf` | `/etc/streams-redis/redis.conf` |
+| `deploy/redis/streams-redis.service` | `/etc/systemd/system/streams-redis.service` |
+| `deploy/legit-hasher.env.example` | `/etc/legit-hasher/env`, written on the machine (below) |
+| `deploy/allowed-hosts.example` | `/etc/legit-hasher/hosts` |
+| `deploy/systemd/legit-hasher.dynamic-user.service` | `/etc/systemd/system/legit-hasher.service`, under a throwaway user |
+| `deploy/systemd/legit-hasher.service` | the same path, under a fixed user, in place of the one above |
+| `deploy/systemd/legit-hasher.service.d/events.conf` | `/etc/systemd/system/legit-hasher.service.d/events.conf`, for the events file and socket |
+| `deploy/sysctl/60-legit-hasher-events.conf` | `/etc/sysctl.d/60-legit-hasher-events.conf`, for the events socket |
+
+The names are examples: the allowed host `images.example.com`, the Redis unit `streams-redis` on
+port 6390, the private address `192.0.2.10`, the events group `legit-hasher-events`. The commands
+are for Debian and Ubuntu, run as root, from the crate's own directory: `cargo install` (below)
+leaves its source in cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hasher-0.1.5/`.
+`legit-hamming` ships the same two Redis files, and one Redis may serve both kinds of worker.
+
+### Redis
+
+Install the distribution's package, and stop its own instance, which listens on localhost:6379 with
+no password:
+
+```sh
+apt install redis-server
+systemctl disable --now redis-server
+```
+
+Make the directories, and generate the password on the machine, into a file of its own, so it is
+never typed or printed:
+
+```sh
+install -d -o root -g redis -m 0750 /etc/streams-redis
+install -d -o redis -g redis -m 0750 /var/lib/streams-redis
+sh -c 'umask 027; printf "requirepass %s\n" "$(openssl rand -hex 24)" > /etc/streams-redis/password.conf'
+chown root:redis /etc/streams-redis/password.conf
+install -o root -g redis -m 0640 deploy/redis/streams-redis.conf /etc/streams-redis/redis.conf
+install -m 0644 deploy/redis/streams-redis.service /etc/systemd/system/streams-redis.service
+```
+
+Set `bind` in `/etc/streams-redis/redis.conf` to `127.0.0.1` and the machine's own private address,
+the one the applications reach it on, never one the public can reach. Then start it and check it:
+
+```sh
+systemctl daemon-reload
+systemctl enable --now streams-redis
+REDISCLI_AUTH="$(sed -n 's/^requirepass //p' /etc/streams-redis/password.conf)" redis-cli -p 6390 ping
+```
+
+`maxmemory-policy noeviction` is there because an entry Redis evicted would be a task or a result
+lost without a trace. With a memory cap and no eviction, a full Redis refuses every write instead,
+tasks and results alike, so whatever fills it stops the whole system: see the trap "Results nobody
+deletes fill Redis" below. Redis writes RDB snapshots and no append-only file, so a crash loses
+what was written since the last save. Results are at least once already; an application that must
+not lose a task keeps its own record of what it sent, and sends again what never got a result.
+
+### The worker's Redis URL
+
+Write it on the machine, from the password file, never by hand:
+
+```sh
+install -d -m 0755 /etc/legit-hasher
+sh -c 'umask 077; printf "LEGIT_HASHER_REDIS_URL=redis://:%s@127.0.0.1:6390\n" "$(sed -n "s/^requirepass //p" /etc/streams-redis/password.conf)" > /etc/legit-hasher/env'
+```
+
+The file ends up as `deploy/legit-hasher.env.example` shows, root's alone, mode 0600. The generated
+password is hex, so it needs no escaping in a URL. One password for every client is what ran. The
+advice of [Sizing a worker](#sizing-a-worker) stands: give producers an account of their own, and
+the workers one that reads tasks and writes results. No access-control list for these workers has
+been written or tested yet.
+
+### Installing the program
+
+```sh
+cargo install --locked legit-hasher --version 0.1.5 --features serve --root /usr/local
+```
+
+Keep the release before it for a rollback: for example, install each release under its own
+`--root /opt/legit-hasher/<version>`, and point `ExecStart=` at it.
+
+### The unit
+
+Choose one of the two units. `deploy/systemd/legit-hasher.dynamic-user.service` is what ran: a
+user systemd makes at each start, which suits a worker that writes nothing but its runtime files.
+`deploy/systemd/legit-hasher.service` runs as a fixed user, made once with
+`useradd --system --no-create-home --shell /usr/sbin/nologin legit-hasher`, for when another
+service must name the user. Both read the hosts `image_url` may name from `/etc/legit-hasher/hosts`,
+one a line, as `deploy/allowed-hosts.example` shows; [Fetching by URL](#fetching-by-url) says what
+an entry may be.
+
+```sh
+install -o root -g root -m 0644 deploy/allowed-hosts.example /etc/legit-hasher/hosts
+install -m 0644 deploy/systemd/legit-hasher.dynamic-user.service /etc/systemd/system/legit-hasher.service
+systemd-analyze verify /etc/systemd/system/legit-hasher.service
+systemctl daemon-reload
+systemctl enable --now legit-hasher
+systemctl is-active legit-hasher
+journalctl -u legit-hasher -n 20
+cat /run/legit-hasher/stats.json
+```
+
+The journal shows the settings at the start, then a heartbeat line every 30 seconds; the stats file
+is there once the worker has started. The example's `--jobs 4`, `--max-pixels 50000000` and
+`MemoryMax=4G` follow [Sizing a worker](#sizing-a-worker): for small images fetched by URL, raise
+`--jobs` to several times the cores and lower `--max-pixels`, keeping
+`jobs × (fetch + 16 MiB + 14 × pixels)` under `MemoryMax`.
+
+### The events socket
+
+The order matters, because systemd refuses to start a unit whose `SupplementaryGroups=` names a
+group that doesn't exist:
+
+1. Make the group: `groupadd --system legit-hasher-events`, and put the collector's user in it.
+2. Start the collector, so its unit makes `/run/legit-hasher-events` and binds the socket there,
+   as [Events socket](#events-socket) describes.
+3. Install `deploy/systemd/legit-hasher.service.d/events.conf` as
+   `/etc/systemd/system/legit-hasher.service.d/events.conf`, run `systemctl daemon-reload`, and
+   restart the worker at a drained pause (below).
+
+The drop-in gives the worker the group, and adds `--events-file /run/legit-hasher/events.json` and
+`--events-socket /run/legit-hasher-events/events.sock` to its command; the events file shares the
+stats file's runtime directory. Install `deploy/sysctl/60-legit-hasher-events.conf` too, and apply
+it with `sysctl --system`: a Unix datagram socket queues 10 datagrams by default, the worker sends
+two a task, and a collector that pauses for an instant drops what overflows. Set it where the
+worker and the collector run, inside their container if they run in one. If either unit sets
+`RestrictAddressFamilies=`, it must include `AF_UNIX`. While the collector is stopped, the worker
+drops its events, as designed, and counts them in the heartbeat's `events_dropped`.
+
+### Reading the stats file
+
+The worker writes `/run/legit-hasher/stats.json` at every heartbeat; [Stats file](#stats-file) says
+what each field is. A collector reads that file, never the log:
+
+```sh
+jq '{state, rate: .bulk.rate_per_s, median_ms: .bulk.median_ms, backlog}' /run/legit-hasher/stats.json
+```
+
+### Before restarting the worker
+
+Pause the producer, then check that the worker has drained (exit status 0 means it has):
+
+```sh
+jq -e '.state == "running" and (now - .at) < 90 and .in_flight == 0
+       and .backlog != null and .backlog.waiting != null
+       and .backlog.waiting == 0 and .backlog.pending == 0' /run/legit-hasher/stats.json
+```
+
+It needs the stats file and `jq`, and a producer paused first. It is strict on purpose: a backlog
+that couldn't be read (`null`) is not an empty one, and a stats file older than three heartbeats
+means the worker isn't writing it. Drain because on `SIGTERM` a worker releases what it hasn't
+finished within the grace, and each release counts toward the contract's delivery limit of three:
+repeated restarts under load end tasks as `max_deliveries_exceeded`, and with one worker nothing
+else takes them meanwhile.
+
+Compare the unit with the running process, before a restart and after editing a unit:
+
+```sh
+pid="$(systemctl show -p MainPID --value legit-hasher)"
+tr '\0' ' ' < "/proc/$pid/cmdline"; echo
+systemctl cat legit-hasher | sed -n 's/^ExecStart=//p' | grep -v '^$' | tail -n 1
+```
+
+### What the application owns
+
+- **Results**: acknowledge and delete each result handled (`XACK`, then `XDEL`, as the PHP example
+  above does), or trim its result stream. A result stream nobody empties fills Redis.
+- **Stale fast-lane entries**: entries of `hash_tasks:fast` older than 120 s, which the application
+  or an operator removes about once a minute:
+
+  ```sh
+  REDISCLI_AUTH="$(sed -n 's/^requirepass //p' /etc/streams-redis/password.conf)" \
+    redis-cli -p 6390 XTRIM hash_tasks:fast MINID "$(( ($(date +%s) - 120) * 1000 ))"
+  ```
+
+  The password goes from the file into the environment of that one command, never typed and never
+  on a command line (`-a` would put it in the process list). This relies on entry ids made by `*`,
+  which are milliseconds; it removes entries pending or not, as
+  [What a control plane still does](#what-a-control-plane-still-does) asks; and `XTRIM … MINID`
+  needs Redis 6.2, which the worker needs anyway. With `--key-prefix`, the stream's name carries
+  the prefix.
+- **The producer's pace**, against the backlog the stats file reports.
+
+### Traps
+
+Met on the real machine, one line each: what went wrong, and the rule.
+
+- **An install re-run can undo a hand repair.** A unit fixed by hand was rewritten by a second run
+  of the script that installed it, unnoticed because the worker wasn't restarted: compare the unit
+  on disk with the running process before every restart.
+- **Never restart a worker that is busy.** Pause the producer and pass the drain check first.
+- **The distribution's Redis starts its own instance** on localhost:6379 with no password: disable
+  it when you run your own.
+- **A script tested with a stand-in is not tested.** A deployment step was first tried with a
+  stand-in for the real program, and a unit's flags weren't run before the first real start, which
+  then failed twice: start the real binary with the real flags on a test machine first.
+- **Results nobody deletes fill Redis.** With `noeviction` and a memory cap, a result stream that
+  grows unread reaches the cap, and then every write is refused, tasks and results alike:
+  acknowledge and delete each result handled.
+- **The events socket's group must exist first.** A unit naming a missing group in
+  `SupplementaryGroups=` doesn't start: make the group and start the collector before installing
+  the drop-in, and remove the group only after the line is gone from the unit.
+- **`--events-file` and `--stats-file` share the runtime directory.** Give both the one
+  `RuntimeDirectory=`.
+
+### What has been run where
+
+| What | Run where | Notes |
+|---|---|---|
+| Redis, as in `deploy/redis/` | On a production machine since 2 December 2026, Redis 8.0.5 from the distribution's package | There the password was a line in `redis.conf`; the `include`d password file is untested |
+| `legit-hasher serve` under the dynamic-user unit, one allowed `https` host, `--jobs 64`, the stats file | On a production machine (16 cores) since 2 December 2026, hashing images of about 500 pixels a side by URL | Production ran with no `MemoryMax`, which was not a choice (the worker held under 2 GB at 64 jobs of small images); the example's `--jobs 4`, `--max-pixels` and `MemoryMax=4G` are this README's sizing rules, not a measurement. Task count and duration: not stated |
+| The events file, then the events socket with the group drop-in and `net.unix.max_dgram_qlen` 4096 | On the same machine since 2 and 3 December 2026, with a collector on that machine | The value was set by hand when the events socket went in, because the kernel's default queue of 10 datagrams is far below a burst of a few hundred tasks a second with two datagrams each; the drop rate at the default was not measured. |
+| The drain check before a restart | Used once on that machine, for an upgrade | Production read the backlog as empty when it was `null`; the published check refuses that |
+| `legit-hasher` under the fixed-user unit | Not run | |
+| An access-control list per producer and worker | Not run | |
+| The stale fast-lane `XTRIM` | Not stated | The application did its own |
+
+### What the tests cover
+
+The crate's tests check every unit under `deploy/systemd/`: that each `ExecStart=` runs
+`legit-hasher serve` with flags `serve --help` lists, that byte and pixel limits are plain digits,
+that `TimeoutStopSec=` covers the shutdown grace, that the stats and events files are in the
+unit's runtime directory, that the two units differ only in their user, and that the drop-in's
+command is the unit's plus exactly the two events flags, with the group the socket's directory
+names. They check that this README and every file under `deploy/` name nothing private and hold
+nothing secret-shaped, and name each other. systemd and Redis are not run by the tests: the units
+are checked for their flags and their agreement with each other, not started, and neither the
+Redis settings nor the host setting is applied.
+
 ## The formats are versioned
 
 Other systems are built against these formats, so they're versioned: `FORMAT`, now `1`, is in
@@ -1280,6 +1519,11 @@ connection by scheme, host, port and user, and takes back only one whose respons
 end. No test reaches another machine.
 
 ## Changes
+
+### 0.1.5
+
+Documentation and examples only: `deploy/` holds systemd units, a Redis configuration and a host
+setting for running `serve`, and [Deploying](#deploying) walks through them. No behaviour changed.
 
 ### 0.1.4
 

@@ -1,0 +1,9 @@
+# /var/lib/hamming-inbox/.ssh/authorized_keys for the upload user `hamming-inbox`. The file is
+# owned by root, mode 0644, in a .ssh directory owned by root, mode 0755, in a home directory
+# owned by root, so the user can't change its own keys. One line per exporter key, each forced
+# into one set's inbox with rrsync: write only (-wo), no deletes (-no-del), no overwrites
+# (-no-overwrite). With -munge an uploaded symbolic link arrives pointing nowhere.
+# Replace the key with the exporter's public key, and compare its fingerprint
+# (`ssh-keygen -lf`) with the one the exporter's owner gives you before you install it.
+# See Deploying in the crate's README.
+restrict,command="/usr/bin/rrsync -wo -munge -no-del -no-overwrite /srv/hamming/inbox/images-pdq" ssh-ed25519 REPLACE_WITH_THE_EXPORTER_PUBLIC_KEY images-pdq-exporter

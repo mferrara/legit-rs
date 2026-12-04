@@ -1,0 +1,41 @@
+# legit-hamming search worker under a throwaway user systemd makes at each start (DynamicUser).
+# Install as /etc/systemd/system/legit-hamming.service. See Deploying in the crate's README.
+[Unit]
+Description=legit-hamming search worker
+# The Redis on this machine. Drop both lines when the worker reaches a Redis elsewhere.
+# With Requires=, restarting Redis restarts the worker too.
+Requires=streams-redis.service
+After=streams-redis.service network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+# LEGIT_HAMMING_REDIS_URL, so the password is never on the command line. Root only, mode 0600.
+EnvironmentFile=/etc/legit-hamming/env
+# With DynamicUser, /var/lib/legit-hamming is a symbolic link to /var/lib/private/legit-hamming,
+# and the program refuses a state directory that is a link: --state-dir names the real path.
+# The byte flags are written in plain digits, which every release reads (k, m and g from 0.1.2).
+ExecStart=/usr/local/bin/legit-hamming serve --index images-pdq=/srv/hamming/sets/images-pdq --state-dir /var/lib/private/legit-hamming --stats-file /run/legit-hamming/stats.json --threads 8 --fast-jobs 4 --max-result-bytes 4194304 --consumer search-1
+StateDirectory=legit-hamming
+# /run/legit-hamming for the stats file; 0755 so a collector can read it.
+RuntimeDirectory=legit-hamming
+RuntimeDirectoryMode=0755
+# Only the accept script writes the sets.
+ReadOnlyPaths=/srv/hamming
+# Two copies of the largest set during a swap, plus its tables, with room above: see Sizing.
+MemoryMax=12G
+# Below the default 100 of other services, such as the hasher, so a search or a table build
+# can't slow them.
+CPUWeight=50
+KillSignal=SIGTERM
+# The shutdown grace, plus a read in progress, plus a margin.
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

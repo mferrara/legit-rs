@@ -1,0 +1,9 @@
+# /etc/systemd/system/legit-hamming-accept.service, started by legit-hamming-accept.timer.
+# See Deploying in the crate's README.
+[Unit]
+Description=Move verified legit-hamming snapshots from the upload inbox into the served set
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/legit-hamming-accept
+Nice=10
