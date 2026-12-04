@@ -246,6 +246,7 @@ fn text_and_options_limits_hold_on_run_too() {
 }
 
 /// The environment of a running process, on Linux.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn environment(pid: u32) -> Vec<String> {
     std::fs::read(format!("/proc/{pid}/environ"))
         .expect("readable")

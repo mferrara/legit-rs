@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use legit_streams::{Clock, EntryId, Error, GroupBacklog, LostLease, MemoryStreams, Renewal, Streams};
+use legit_streams::{Clock, EntryId, Error, GroupBacklog, LostLease, MemoryStreams, Renewal, Streams, Waiting};
 
 use crate::support::START_MS;
 
@@ -327,34 +327,38 @@ fn a_group_backlog_counts_the_pending_list_and_the_entries_not_yet_delivered() {
         "no stream"
     );
     streams.xgroup_create(S, G).expect("group");
-    assert_eq!(backlog(&streams), Some(GroupBacklog::new(0, Some(0))));
+    assert_eq!(backlog(&streams), Some(GroupBacklog::new(0, Some(0)).with_length(0)));
     let ids: Vec<EntryId> = ["a", "b", "c", "d", "e"]
         .iter()
         .map(|value| add(&streams, value))
         .collect();
-    assert_eq!(backlog(&streams), Some(GroupBacklog::new(0, Some(5))));
+    assert_eq!(backlog(&streams), Some(GroupBacklog::new(0, Some(5)).with_length(5)));
     streams.xreadgroup(S, G, "c1", 2, None).expect("read");
     streams.xreadgroup(S, G, "c2", 1, None).expect("read");
-    assert_eq!(backlog(&streams), Some(GroupBacklog::new(3, Some(2))));
+    assert_eq!(backlog(&streams), Some(GroupBacklog::new(3, Some(2)).with_length(5)));
     streams.xack(S, G, &[ids[0]]).expect("ack");
-    assert_eq!(backlog(&streams), Some(GroupBacklog::new(2, Some(2))));
+    assert_eq!(backlog(&streams), Some(GroupBacklog::new(2, Some(2)).with_length(5)));
     // A claim moves an entry between consumers: the counts stay...
     clock.advance(Duration::from_secs(10));
     let claim = streams
         .xautoclaim(S, G, "c3", Duration::from_secs(5), EntryId::ZERO, 10)
         .expect("claim");
     assert_eq!(claim.claimed.len(), 2);
-    assert_eq!(backlog(&streams), Some(GroupBacklog::new(2, Some(2))));
-    // ...deleting entries already delivered changes neither, and acknowledging and deleting one does.
+    assert_eq!(backlog(&streams), Some(GroupBacklog::new(2, Some(2)).with_length(5)));
+    // ...deleting entries already delivered changes neither, only the length, and acknowledging and
+    // deleting one changes the pending count too.
     streams.xdel(S, &[ids[0]]).expect("xdel");
-    assert_eq!(backlog(&streams), Some(GroupBacklog::new(2, Some(2))));
+    assert_eq!(backlog(&streams), Some(GroupBacklog::new(2, Some(2)).with_length(4)));
     streams.xack_xdel(S, G, &[ids[1]]).expect("xack_xdel");
-    assert_eq!(backlog(&streams), Some(GroupBacklog::new(1, Some(2))));
+    assert_eq!(backlog(&streams), Some(GroupBacklog::new(1, Some(2)).with_length(3)));
+    // The double's lag is always known, so what waits is always exact.
+    let read = backlog(&streams).expect("a group");
+    assert_eq!(read.waiting(), Some(Waiting::Exact(2)));
     // Another group on the same stream has its own counts, and a missing one is `NoGroup`.
     streams.xgroup_create(S, "other").expect("group");
     assert_eq!(
         streams.group_backlog(S, "other").expect("a backlog"),
-        Some(GroupBacklog::new(0, Some(3)))
+        Some(GroupBacklog::new(0, Some(3)).with_length(3))
     );
     assert!(matches!(
         streams.group_backlog(S, "missing"),

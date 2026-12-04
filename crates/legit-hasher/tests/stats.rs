@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use image::DynamicImage;
 use legit_hasher::serve::{FetchPolicy, Meter, Sample, ServeConfig, Server, StatsFile, StatsState, stats_document};
-use legit_streams::{FastCaller, MemoryStreams, Producer, ResultReader, Streams, Task, TaskResult};
+use legit_streams::{FastCaller, GroupBacklog, MemoryStreams, Producer, ResultReader, Streams, Task, TaskResult};
 use serde_json::Value;
 
 use crate::support::{self, Scratch, http::HttpServer};
@@ -318,9 +318,10 @@ fn the_backlog_is_the_task_streams_and_null_when_it_cant_be_read() {
         "hash_workers",
     );
     file.write(meter.sample(), StatsState::Running).expect("written");
+    // The double always knows the lag, and reads the length too.
     assert_eq!(
         read_document(&path)["backlog"],
-        serde_json::json!({"waiting": 0, "pending": 0})
+        serde_json::json!({"waiting": 0, "waiting_exact": true, "pending": 0, "length": 0})
     );
     server.stop();
     server.join().expect("the server stops");
@@ -341,7 +342,10 @@ fn the_backlog_is_the_task_streams_and_null_when_it_cant_be_read() {
     file.write(meter.sample(), StatsState::Stopped).expect("written");
     let document = read_document(&path);
     assert_eq!(document["state"], "stopped");
-    assert_eq!(document["backlog"], serde_json::json!({"waiting": 2, "pending": 2}));
+    assert_eq!(
+        document["backlog"],
+        serde_json::json!({"waiting": 2, "waiting_exact": true, "pending": 2, "length": 5})
+    );
 
     // A group that doesn't exist can't be read: the document says nothing of the backlog.
     let mut missing =
@@ -350,6 +354,37 @@ fn the_backlog_is_the_task_streams_and_null_when_it_cant_be_read() {
             .with_backlog(shared, "hash_tasks", "no_such_workers");
     missing.write(meter.sample(), StatsState::Stopped).expect("written");
     assert!(read_document(&path)["backlog"].is_null());
+}
+
+#[test]
+fn the_backlog_is_exact_estimated_or_unknown_as_the_server_allows() {
+    let (_streams, server) = start(config());
+    let sample = server.meter().sample();
+    let backlog = |backlog: Option<GroupBacklog>| {
+        let text = stats_document(&sample, None, StatsState::Running, backlog);
+        serde_json::from_str::<Value>(&text).expect("JSON")["backlog"].clone()
+    };
+    // The server's lag: exact, and no length read...
+    assert_eq!(
+        backlog(Some(GroupBacklog::new(64, Some(1_203)))),
+        serde_json::json!({"waiting": 1_203, "waiting_exact": true, "pending": 64, "length": null})
+    );
+    // ...no lag, the length read: the estimate, marked as one...
+    assert_eq!(
+        backlog(Some(GroupBacklog::new(64, None).with_length(10_950))),
+        serde_json::json!({"waiting": 10_886, "waiting_exact": false, "pending": 64, "length": 10_950})
+    );
+    // ...never below 0, when more is pending than the stream holds...
+    assert_eq!(backlog(Some(GroupBacklog::new(64, None).with_length(9)))["waiting"], 0);
+    // ...no lag and no length (`XLEN` refused): the pending count alone...
+    assert_eq!(
+        backlog(Some(GroupBacklog::new(64, None))),
+        serde_json::json!({"waiting": null, "waiting_exact": false, "pending": 64, "length": null})
+    );
+    // ...and nothing read at all: no backlog.
+    assert!(backlog(None).is_null());
+    server.stop();
+    server.join().expect("the server stops");
 }
 
 /// The names in a directory.
@@ -613,7 +648,9 @@ fn no_name_address_error_hash_or_model_type_reaches_the_file() {
         "connections_reused",
         "connect_retries",
         "waiting",
+        "waiting_exact",
         "pending",
+        "length",
     ]
     .into_iter()
     .chain(FIELDS)

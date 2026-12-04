@@ -539,13 +539,17 @@ impl Streams for MemoryStreams {
     }
 
     /// Exact, where a server may not be: the lag is always known, as the number of entries after
-    /// the group's last-delivered id. Redis 7 and newer give the same count until entries the group
-    /// hasn't read are deleted, and then answer nil.
+    /// the group's last-delivered id, and the length is always set too, so a caller sees the shape
+    /// a server gives when it reports no lag. Redis 7 and newer give the same lag until an `XDEL`
+    /// leaves their count of entries read unknown, and then answer nil.
     fn group_backlog(&self, stream: &str, group: &str) -> Result<Option<GroupBacklog>> {
         let mut streams = self.lock();
         let (entries, group) = group_mut(&mut streams, stream, group)?;
         let lag = entries.range(next_after(group.last_delivered)..).count() as u64;
-        Ok(Some(GroupBacklog::new(group.pending.len() as u64, Some(lag))))
+        let length = entries.len() as u64;
+        Ok(Some(
+            GroupBacklog::new(group.pending.len() as u64, Some(lag)).with_length(length),
+        ))
     }
 }
 

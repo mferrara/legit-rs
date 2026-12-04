@@ -77,7 +77,7 @@ mod worker;
 
 pub use client::{DEFAULT_TARGET_DEPTH, Producer, Received, ResultReader};
 pub use clock::Clock;
-pub use entry::{AutoClaim, Entry, EntryId, GroupBacklog, LostLease, Pending, RawFields, Renewal};
+pub use entry::{AutoClaim, Entry, EntryId, GroupBacklog, LostLease, Pending, RawFields, Renewal, Waiting};
 pub use error::{Error, Result};
 pub use fast::{
     FastCaller, FastWorker, FastWorkerConfig, KIND_MAX_LEN, fast_consumer_name, is_valid_kind, is_valid_rpc_reply_to,

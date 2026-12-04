@@ -195,11 +195,19 @@ pub struct AutoClaim {
 /// How much work a consumer group hasn't finished, as `XINFO GROUPS` reports it: what
 /// [`Streams::group_backlog`](crate::Streams::group_backlog) returns.
 ///
+/// [`GroupBacklog::waiting`] is the figure to read for "how many tasks wait": the server's own
+/// count when it gives one, otherwise an estimate from the stream's length, marked as such.
+///
 /// ```
-/// use legit_streams::GroupBacklog;
+/// use legit_streams::{GroupBacklog, Waiting};
 ///
 /// let backlog = GroupBacklog::new(64, Some(1_203));
-/// assert_eq!((backlog.pending, backlog.lag), (64, Some(1_203)));
+/// assert_eq!((backlog.pending, backlog.lag, backlog.length), (64, Some(1_203), None));
+/// assert_eq!(backlog.waiting(), Some(Waiting::Exact(1_203)));
+///
+/// // The server gave no lag; the stream held 1,267 entries, 64 of them pending.
+/// let backlog = GroupBacklog::new(64, None).with_length(1_267);
+/// assert_eq!(backlog.waiting(), Some(Waiting::Estimate(1_203)));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -207,22 +215,126 @@ pub struct GroupBacklog {
     /// Entries delivered to a consumer of the group and not acknowledged: the length of the
     /// group's pending list.
     pub pending: u64,
-    /// Entries in the stream not yet delivered to the group. `None` when the server doesn't
-    /// report it: Redis before 7.0 has no `lag`, and Redis 7 and newer answer nil once entries
-    /// the group hasn't read have been deleted.
+    /// Entries in the stream not yet delivered to the group, as the server counts them. `None`
+    /// when the server doesn't report it: Redis before 7.0 has no `lag`, and Redis 7 and newer
+    /// answer nil once an `XDEL` has left the group's count of entries read unknown (the crate's
+    /// README says when, as measured).
     pub lag: Option<u64>,
+    /// The stream's length, when the implementation read it. [`RedisStreams`](crate::RedisStreams)
+    /// reads it only when the server gives no lag; [`MemoryStreams`](crate::MemoryStreams)
+    /// always does.
+    pub length: Option<u64>,
 }
 
 impl GroupBacklog {
-    /// A backlog of these counts, for an implementation of [`Streams`](crate::Streams) outside
-    /// this crate.
+    /// A backlog of these counts, with no length, for an implementation of
+    /// [`Streams`](crate::Streams) outside this crate.
     ///
     /// ```
-    /// assert_eq!(legit_streams::GroupBacklog::new(0, None).lag, None);
+    /// let backlog = legit_streams::GroupBacklog::new(0, None);
+    /// assert_eq!((backlog.lag, backlog.length), (None, None));
     /// ```
     #[must_use]
     pub const fn new(pending: u64, lag: Option<u64>) -> Self {
-        Self { pending, lag }
+        Self {
+            pending,
+            lag,
+            length: None,
+        }
+    }
+
+    /// The same backlog with the stream's length.
+    ///
+    /// ```
+    /// let backlog = legit_streams::GroupBacklog::new(2, None).with_length(5);
+    /// assert_eq!(backlog.length, Some(5));
+    /// ```
+    #[must_use]
+    pub const fn with_length(mut self, length: u64) -> Self {
+        self.length = Some(length);
+        self
+    }
+
+    /// How many entries wait for the group: [`Waiting::Exact`] with the server's lag when it
+    /// gives one; otherwise [`Waiting::Estimate`], the stream's length less the pending entries,
+    /// at least 0; `None` when neither the lag nor the length is known. The lag always wins: the
+    /// estimate never overrides it.
+    ///
+    /// The estimate is right for a stream that one consumer group reads and whose workers delete
+    /// what they acknowledge, as this crate's [`Worker`](crate::Worker) and
+    /// [`FastWorker`](crate::FastWorker) do. It is off when:
+    ///
+    /// - entries are acknowledged and not yet deleted: they are counted, so it runs high by at
+    ///   most the tasks finishing at that instant, and corrects itself;
+    /// - a worker died between the acknowledgement and the delete: the entry stays in the stream
+    ///   for good, never delivered again, and the estimate is one too high from then on. So an
+    ///   estimate never says that a stream is drained: a drained group's lag is an exact 0;
+    /// - entries were trimmed (`MAXLEN`, `MINID`) or deleted while pending: they stay in the
+    ///   pending list until acknowledged, so pending can exceed the length, hence the floor at 0,
+    ///   and the estimate can run low;
+    /// - a second consumer group reads the stream: the length then counts that group's work too,
+    ///   and the estimate means nothing.
+    ///
+    /// ```
+    /// use legit_streams::{GroupBacklog, Waiting};
+    ///
+    /// assert_eq!(GroupBacklog::new(3, Some(0)).with_length(9).waiting(), Some(Waiting::Exact(0)));
+    /// assert_eq!(GroupBacklog::new(3, None).with_length(9).waiting(), Some(Waiting::Estimate(6)));
+    /// // More pending than the stream holds, after a trim: never below 0.
+    /// assert_eq!(GroupBacklog::new(64, None).with_length(9).waiting(), Some(Waiting::Estimate(0)));
+    /// assert_eq!(GroupBacklog::new(3, None).waiting(), None);
+    /// ```
+    #[must_use]
+    pub const fn waiting(&self) -> Option<Waiting> {
+        match (self.lag, self.length) {
+            (Some(lag), _) => Some(Waiting::Exact(lag)),
+            (None, Some(length)) => Some(Waiting::Estimate(length.saturating_sub(self.pending))),
+            (None, None) => None,
+        }
+    }
+}
+
+/// How many entries wait for a consumer group, and whether the server counted them: what
+/// [`GroupBacklog::waiting`] returns.
+///
+/// ```
+/// use legit_streams::Waiting;
+///
+/// assert_eq!((Waiting::Exact(7).count(), Waiting::Exact(7).is_exact()), (7, true));
+/// assert_eq!((Waiting::Estimate(7).count(), Waiting::Estimate(7).is_exact()), (7, false));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Waiting {
+    /// The server's own count, the group's `lag`. An exact 0 is the only sign that a group is
+    /// drained.
+    Exact(u64),
+    /// The stream's length less the group's pending entries, at least 0, when the server gave no
+    /// lag. See [`GroupBacklog::waiting`] for when it is off.
+    Estimate(u64),
+}
+
+impl Waiting {
+    /// The number of entries, exact or estimated.
+    ///
+    /// ```
+    /// assert_eq!(legit_streams::Waiting::Estimate(3).count(), 3);
+    /// ```
+    #[must_use]
+    pub const fn count(self) -> u64 {
+        match self {
+            Self::Exact(count) | Self::Estimate(count) => count,
+        }
+    }
+
+    /// Whether the count is the server's own.
+    ///
+    /// ```
+    /// assert!(legit_streams::Waiting::Exact(0).is_exact());
+    /// ```
+    #[must_use]
+    pub const fn is_exact(self) -> bool {
+        matches!(self, Self::Exact(_))
     }
 }
 
