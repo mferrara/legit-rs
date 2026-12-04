@@ -761,13 +761,10 @@ pub(crate) fn read(dir: &Path, index: &str, max: u64) -> Result<Parsed, LogError
     // here, so neither replays another directory's log...
     match fs::symlink_metadata(dir) {
         Ok(metadata) if metadata.is_dir() => {}
-        Ok(_) => {
+        Ok(metadata) => {
             return Err(LogError::new(
                 "symlink",
-                format!(
-                    "the state directory `{}` is a symbolic link or not a directory; it must be a directory",
-                    dir.display()
-                ),
+                format!("the state directory {}", not_a_directory(dir, &metadata)),
             ));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Parsed::default()),
@@ -913,6 +910,25 @@ impl FsDisk {
     }
 }
 
+/// Why `path`, which `metadata` describes without following a link, can't be a state directory:
+/// it is a symbolic link, named with where it points when that can be read, or another kind of file.
+fn not_a_directory(path: &Path, metadata: &fs::Metadata) -> String {
+    if !metadata.file_type().is_symlink() {
+        return format!("`{}` is not a directory; it must be a directory", path.display());
+    }
+    match fs::read_link(path) {
+        Ok(target) => format!(
+            "`{}` is a symbolic link to `{}`; it must be a directory, not a link",
+            path.display(),
+            target.display()
+        ),
+        Err(_) => format!(
+            "`{}` is a symbolic link; it must be a directory, not a link",
+            path.display()
+        ),
+    }
+}
+
 /// Make `dir` and every missing directory above it, one level at a time, then call `synced` with
 /// every directory on `dir`'s path that holds the next one's name, except `dir`'s parent, whether
 /// or not a directory was made: whether `dir` was made. A symbolic link where a directory is
@@ -926,12 +942,7 @@ pub(crate) fn make_dirs(dir: &Path, synced: &mut dyn FnMut(&Path) -> io::Result<
     loop {
         match fs::symlink_metadata(at) {
             Ok(metadata) if metadata.is_dir() => break,
-            Ok(_) => {
-                return Err(io::Error::other(format!(
-                    "`{}` is a symbolic link or not a directory",
-                    at.display()
-                )));
-            }
+            Ok(metadata) => return Err(io::Error::other(not_a_directory(at, &metadata))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 missing.push(at);
                 match at.parent() {
@@ -1837,7 +1848,29 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&dir, root.join("link")).expect("a link");
-            assert!(make_dirs(&root.join("link"), &mut |_| Ok(())).is_err());
+            let refused = make_dirs(&root.join("link"), &mut |_| Ok(())).expect_err("a link");
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "`{}` is a symbolic link to `{}`; it must be a directory, not a link",
+                    root.join("link").display(),
+                    dir.display()
+                )
+            );
+            // A state directory under a link, as systemd's `DynamicUser=` makes, is refused at the
+            // link when it is made...
+            let refused = make_dirs(&root.join("link").join("images"), &mut |_| Ok(())).expect_err("a link");
+            assert!(refused.to_string().contains("is a symbolic link to"), "{refused}");
+            // ...and a file in its place is no link.
+            fs::write(root.join("file"), b"").expect("a file");
+            let refused = make_dirs(&root.join("file"), &mut |_| Ok(())).expect_err("a file");
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "`{}` is not a directory; it must be a directory",
+                    root.join("file").display()
+                )
+            );
         }
         let _ = fs::remove_dir_all(&root);
     }
