@@ -1,0 +1,36 @@
+# legit-hasher worker under a throwaway user systemd makes at each start (DynamicUser).
+# Install as /etc/systemd/system/legit-hasher.service. See Deploying in the crate's README.
+[Unit]
+Description=legit-hasher worker
+# The Redis on this machine. Drop both lines when the worker reaches a Redis elsewhere.
+# With Requires=, restarting Redis restarts the worker too.
+Requires=streams-redis.service
+After=streams-redis.service network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+# LEGIT_HASHER_REDIS_URL, so the password is never on the command line. Root only, mode 0600.
+EnvironmentFile=/etc/legit-hasher/env
+# Four jobs at 50 million pixels need about 3.1 GB (see "Sizing a worker"). For small images
+# fetched by URL, raise --jobs to several times the cores and lower --max-pixels, keeping
+# jobs x (fetch + 16 MiB + 14 x pixels) under MemoryMax.
+ExecStart=/usr/local/bin/legit-hasher serve --jobs 4 --max-pixels 50000000 --allow-hosts-file /etc/legit-hasher/hosts --stats-file /run/legit-hasher/stats.json
+# /run/legit-hasher, made at each start, for the stats file; 0755 so a collector can read it.
+RuntimeDirectory=legit-hasher
+RuntimeDirectoryMode=0755
+MemoryMax=4G
+KillSignal=SIGTERM
+# The shutdown grace (30 s), plus a read in progress, plus a margin.
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=5
+# A connection a job to each host it fetches from, plus Redis.
+LimitNOFILE=65535
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,4 @@
+# /etc/legit-hasher/hosts, owned by root, mode 0644: the hosts `image_url` may name, one a line.
+# See "Fetching by URL" for what an entry may be. An entry without a port allows 443 only.
+# See Deploying in the crate's README.
+images.example.com

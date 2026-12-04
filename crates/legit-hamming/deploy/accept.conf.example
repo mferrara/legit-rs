@@ -1,0 +1,25 @@
+# /etc/legit-hamming/accept.conf: the settings of legit-hamming-accept, read as shell. Owned by
+# root, mode 0644 or 0600: the script refuses a file others can write. Every line is optional;
+# the values here are the defaults, except SETS, which has none.
+# See Deploying in the crate's README.
+ROOT=/srv/hamming
+# The sets to take snapshots for, separated by spaces: index names (1 to 32 of a-z, 0-9, _ and -),
+# each with /srv/hamming/inbox/<set> and /srv/hamming/sets/<set>.
+SETS="images-pdq"
+# The same program the worker runs: upgrade both together.
+BIN=/usr/local/bin/legit-hamming
+# verify runs as this user and group, never as root (the group is `nobody` on some systems).
+VERIFY_USER=nobody
+VERIFY_GROUP=nogroup
+# Seconds verify may take.
+VERIFY_TIMEOUT=1800
+# An upload is taken once nothing in it has changed for this many seconds.
+QUIET_SECONDS=10
+# An upload with no CURRENT and nothing new for this many minutes is dropped. 0 drops every
+# unfinished upload at once, and is for tests only: production keeps the default.
+STALE_MINUTES=1440
+# Accepted snapshots kept (the one served always among them), and rejected ones.
+KEEP_ACCEPTED=2
+KEEP_REJECTED=2
+# The lock belongs in a directory only root can write: the script refuses any other, and a link.
+LOCK=/run/legit-hamming-accept.lock

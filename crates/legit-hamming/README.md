@@ -1352,7 +1352,7 @@ After=network-online.target redis.service
 [Service]
 User=hamming
 ExecStart=/usr/local/bin/legit-hamming serve --index images-pdq=/srv/hamming/images-pdq --subset images-pdq.flagged=/srv/hamming/flagged --state-dir /var/lib/legit-hamming --threads 8
-Environment=LEGIT_HAMMING_REDIS_URL=redis://:password@127.0.0.1:6379
+EnvironmentFile=/etc/legit-hamming/env
 # The shutdown grace, plus a read in progress, plus a margin...
 TimeoutStopSec=45
 Restart=always
@@ -1370,6 +1370,10 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 ```
+
+`/etc/legit-hamming/env` holds `LEGIT_HAMMING_REDIS_URL`, root's alone: a password written in a unit
+file is readable by every local user through `systemctl show`. [Deploying](#deploying) writes it,
+and walks through complete units.
 
 The program refuses a state directory that is a symbolic link. With `DynamicUser=yes`, systemd
 makes `/var/lib/<name>` a symbolic link to `/var/lib/private/<name>`, so either run it as a fixed
@@ -1425,7 +1429,7 @@ covers the interval since the last one in the file. A `PATH` whose directory doe
 `serve` before it starts, with exit status 2.
 
 ```json
-{"format":1,"program":"legit-hamming","version":"0.1.2","state":"running","started_at":1796212800,
+{"format":1,"program":"legit-hamming","version":"0.1.3","state":"running","started_at":1796212800,
  "at":1796216400,"uptime_s":3600,"interval_s":30.001,"in_flight":1,
  "bulk":{"answered":1210,"failed":3,"rate_per_s":0.4,"median_us":48100,"p95_us":131000,"p99_us":262000},
  "fast":{"answered":902116,"failed":12,"rate_per_s":251.37,"median_us":281,"p95_us":529,"p99_us":861},
@@ -1539,7 +1543,378 @@ directory of its own.
   of printable ASCII for a file's name, never the text a manifest or `CURRENT` holds;
   `legit-hamming verify` prints the library's full message to the person who runs it.
 
+## Deploying
+
+The files under `deploy/` set up one machine the way a production installation runs: a Redis of
+its own for the work streams, one `legit-hamming serve` worker under systemd, the set directories
+it serves, and a write-only upload inbox from which a script, run every minute by a timer, takes
+each finished snapshot, checks it with `legit-hamming verify`, and moves it into the set. The
+application runs elsewhere: it exports snapshots, uploads them, sends search tasks and reads their
+results. This section walks through the files in the order they are installed. It doesn't repeat
+what [Running it as a service](#running-it-as-a-service), [A first run](#a-first-run),
+[Indexes, subsets and snapshots on disk](#indexes-subsets-and-snapshots-on-disk),
+[Changes](#changes-append-replace-and-remove), [Sizing](#sizing), [Memory](#memory),
+[Running it under a supervisor](#running-it-under-a-supervisor), [Stats file](#stats-file) and
+[Security](#security) say.
+
+| File | Installed as |
+|---|---|
+| `deploy/redis/streams-redis.conf` | `/etc/streams-redis/redis.conf` |
+| `deploy/redis/streams-redis.service` | `/etc/systemd/system/streams-redis.service` |
+| `deploy/legit-hamming.env.example` | `/etc/legit-hamming/env`, written on the machine (below) |
+| `deploy/systemd/legit-hamming.dynamic-user.service` | `/etc/systemd/system/legit-hamming.service`, under a throwaway user |
+| `deploy/systemd/legit-hamming.service` | the same path, under a fixed user, in place of the one above |
+| `deploy/inbox/authorized_keys.example` | `/var/lib/hamming-inbox/.ssh/authorized_keys` |
+| `deploy/legit-hamming-accept` | `/usr/local/sbin/legit-hamming-accept` |
+| `deploy/accept.conf.example` | `/etc/legit-hamming/accept.conf` |
+| `deploy/systemd/legit-hamming-accept.service` | `/etc/systemd/system/legit-hamming-accept.service` |
+| `deploy/systemd/legit-hamming-accept.timer` | `/etc/systemd/system/legit-hamming-accept.timer` |
+
+The names are examples: the index `images-pdq`, the upload user `hamming-inbox`, the Redis unit
+`streams-redis` on port 6390, the private address `192.0.2.10`. The commands are for Debian and
+Ubuntu, run as root, from the crate's own directory: `cargo install` (below) leaves its source in
+cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hamming-0.1.3/`. `legit-hasher` ships the
+same two Redis files, and one Redis may serve both kinds of worker.
+
+### Redis
+
+Install the distribution's package, and stop its own instance, which listens on localhost:6379 with
+no password:
+
+```sh
+apt install redis-server
+systemctl disable --now redis-server
+```
+
+Make the directories, and generate the password on the machine, into a file of its own, so it is
+never typed or printed:
+
+```sh
+install -d -o root -g redis -m 0750 /etc/streams-redis
+install -d -o redis -g redis -m 0750 /var/lib/streams-redis
+sh -c 'umask 027; printf "requirepass %s\n" "$(openssl rand -hex 24)" > /etc/streams-redis/password.conf'
+chown root:redis /etc/streams-redis/password.conf
+install -o root -g redis -m 0640 deploy/redis/streams-redis.conf /etc/streams-redis/redis.conf
+install -m 0644 deploy/redis/streams-redis.service /etc/systemd/system/streams-redis.service
+```
+
+Set `bind` in `/etc/streams-redis/redis.conf` to `127.0.0.1` and the machine's own private address,
+the one the applications reach it on, never one the public can reach. Then start it and check it:
+
+```sh
+systemctl daemon-reload
+systemctl enable --now streams-redis
+REDISCLI_AUTH="$(sed -n 's/^requirepass //p' /etc/streams-redis/password.conf)" redis-cli -p 6390 ping
+```
+
+`maxmemory-policy noeviction` is there because an entry Redis evicted would be a task or a result
+lost without a trace. With a memory cap and no eviction, a full Redis refuses every write instead,
+tasks and results alike, so whatever fills it stops the whole system: see the trap "Results nobody
+deletes fill Redis" below. Redis writes RDB snapshots and no append-only file, so a crash loses
+what was written since the last save. Results are at least once already; an application that must
+not lose a task keeps its own record of what it sent, and sends again what never got a result.
+
+### The worker's Redis URL
+
+Write it on the machine, from the password file, never by hand:
+
+```sh
+install -d -m 0755 /etc/legit-hamming
+sh -c 'umask 077; printf "LEGIT_HAMMING_REDIS_URL=redis://:%s@127.0.0.1:6390\n" "$(sed -n "s/^requirepass //p" /etc/streams-redis/password.conf)" > /etc/legit-hamming/env'
+```
+
+The file ends up as `deploy/legit-hamming.env.example` shows, root's alone, mode 0600. The generated
+password is hex, so it needs no escaping in a URL. One password for every client is what ran. The
+advice of [Security](#security) stands: anyone who can write the task stream can search every
+index the worker serves, so two applications on one worker need separate Redis accounts (an ACL
+user per producer and per worker) or separate instances, decided before the worker is shared. No
+access-control list for these workers has been written or tested yet.
+
+### Installing the program
+
+```sh
+cargo install --locked legit-hamming --version 0.1.3 --features serve --root /usr/local
+```
+
+Keep the release before it for a rollback: for example, install each release under its own
+`--root /opt/legit-hamming/<version>`, and point `ExecStart=` and the accept script's `BIN` at
+it. Upgrade both together, so `verify` checks what the worker will load.
+
+### Directories
+
+The worker reads the sets; only the accept script writes them. The upload user writes its inbox,
+and nothing else. All of them on one filesystem, so every move is a rename:
+
+```sh
+install -d -o root -g root -m 0755 /srv/hamming /srv/hamming/sets /srv/hamming/sets/images-pdq
+install -d -o root -g root -m 0755 /srv/hamming/inbox /srv/hamming/status
+install -d -o root -g root -m 0711 /srv/hamming/staging /srv/hamming/staging/images-pdq
+install -d -o root -g root -m 0700 /srv/hamming/rejected
+# Once the upload user exists (next section):
+install -d -o hamming-inbox -g hamming-inbox -m 0711 /srv/hamming/inbox/images-pdq
+```
+
+The script makes `staging/<set>`, `rejected/<set>` and `status/` when they are missing.
+
+### The upload user
+
+```sh
+useradd --system --create-home --home-dir /var/lib/hamming-inbox --shell /bin/sh hamming-inbox
+passwd -l hamming-inbox
+chown root:root /var/lib/hamming-inbox
+chmod 0755 /var/lib/hamming-inbox
+install -d -o root -g root -m 0755 /var/lib/hamming-inbox/.ssh
+install -o root -g root -m 0644 deploy/inbox/authorized_keys.example /var/lib/hamming-inbox/.ssh/authorized_keys
+```
+
+Then replace the placeholder in `authorized_keys` with the exporter's public key, one ed25519 key,
+and compare its fingerprint (`ssh-keygen -lf /var/lib/hamming-inbox/.ssh/authorized_keys`) with
+the one the exporter's owner gives you by another channel. The home directory, `.ssh` and the key
+file are root's, so the user can't change its own key. The key line forces every connection into
+`rrsync -wo -munge -no-del -no-overwrite /srv/hamming/inbox/images-pdq`: the user can add files
+under that one directory and do nothing else, with no read, no delete, no overwrite, no shell and
+no forwarding. Without `-munge` the forced command lets the user create working symbolic links
+(checked with rsync 3.5.2's `rrsync`); with it, an uploaded link arrives pointing nowhere (checked
+on a real upload). Either way the key is not what keeps a link out of a served set: the accept
+script is, by refusing any entry or content that is not a directory of plain files, and by looking
+at each entry again once it is out of the uploader's reach. The shell must be a real one, as it is
+here, because sshd runs the forced command through it; the password is locked, so only the key
+logs in. The `rrsync` used must accept `-wo`, `-munge`, `-no-del` and `-no-overwrite` (check with
+`rrsync -help`); the one this was run with is Ubuntu
+26.04's, at `/usr/bin/rrsync`. If sshd limits who may log in (`AllowUsers`, `AllowGroups`), add the
+user there.
+
+### How an exporter uploads
+
+One new directory per snapshot, named by its id. The parts and `MANIFEST.json` go by one `rsync -a`,
+then `CURRENT`, one line naming that same directory, by a second `rsync` once the first returned 0:
+
+```sh
+id=2026-12-02T12-00-00Z
+# The snapshot, written by the exporter into ./$id/ with no CURRENT in it.
+rsync -a "$id" hamming-inbox@192.0.2.10:
+printf '%s\n' "$id" > CURRENT
+rsync -a CURRENT "hamming-inbox@192.0.2.10:$id/"
+```
+
+The remote path is inside the inbox `rrsync` was given. Never pass `--delete` or `--inplace`, and
+never upload `CURRENT` with the parts: rsync sends files in name order, and `CURRENT` sorts first.
+A retry of either step is safe; content that changed is a new snapshot id.
+
+### The accept script
+
+```sh
+install -o root -g root -m 0755 deploy/legit-hamming-accept /usr/local/sbin/legit-hamming-accept
+install -o root -g root -m 0644 deploy/accept.conf.example /etc/legit-hamming/accept.conf
+install -m 0644 deploy/systemd/legit-hamming-accept.service deploy/systemd/legit-hamming-accept.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now legit-hamming-accept.timer
+```
+
+`accept.conf` names the sets, and holds the defaults, which production keeps; `STALE_MINUTES=0`,
+which drops an unfinished upload at once, is for tests only. The script refuses a settings file
+that others than its owner can write, or, when it runs as root, one root doesn't own: it is read
+as shell. Its lock, `/run/legit-hamming-accept.lock` by default, must be in a directory only root
+can write, and never a symbolic link: the script refuses either, because root opens it for
+writing. Once a minute, under that lock so one run works at a time, for each set:
+
+- An inbox entry that is a symbolic link or not a directory is removed.
+- A directory with no `CURRENT` is an upload in progress, and is left alone; once nothing in it
+  has changed for a day, it is dropped.
+- A directory with `CURRENT` is left alone until nothing in it has changed for 10 seconds. Then it
+  is renamed out of the inbox into `staging/<set>/`, out of the uploader's reach, and checked
+  there. It is rejected if its name isn't a snapshot name (the rule `CURRENT` follows, see
+  [Indexes, subsets and snapshots on disk](#indexes-subsets-and-snapshots-on-disk), and never
+  `CURRENT`, `CURRENT.new` or a name ending `.reason.json`), if its `CURRENT` doesn't name its own
+  directory, if it holds anything but plain files (a symbolic link or a directory), or if a
+  snapshot of that name was already accepted.
+- Otherwise it is made root's, its files mode 0644, its own `CURRENT` removed, and it is checked
+  with `legit-hamming verify` run as `nobody`, never as root, for at most 30 minutes. A sound
+  snapshot is renamed into the set, and the set's `CURRENT` is replaced last: written to
+  `CURRENT.new`, then renamed over `CURRENT`. The worker serves it at its next read of `CURRENT`.
+  Only then is it counted as accepted and are older snapshots pruned. If `CURRENT` can't be
+  replaced, the snapshot leaves the set for the rejected ones, what `CURRENT` named stays served,
+  and nothing is pruned.
+- A rejected snapshot goes to `rejected/<set>/<name>`, with `<name>.reason.json` beside it saying
+  why. What a run interrupted in the middle left in staging is rejected at the next run, never
+  served; a symbolic link there is only removed, never followed. The two newest accepted
+  snapshots are kept, the one `CURRENT` names always among them, and the two newest rejected;
+  newest means last accepted or rejected, not the times the upload carried.
+- `status/<set>.json` is rewritten whole.
+
+"Nothing has changed" is read from each file's change time (`ctime`), which the receiving machine
+sets and `rsync` can't copy, never from its modification time, which `rsync -a` copies from the
+exporter. On the real upload the parts arrived carrying the exporter's modification times, minutes
+old, so a check on modification time would have rested only on `CURRENT` being pushed last.
+
+Read the outcome in the status file, the reason files and the journal:
+
+```sh
+cat /srv/hamming/status/images-pdq.json
+cat /srv/hamming/rejected/images-pdq/*.reason.json
+journalctl -u legit-hamming-accept --since today
+```
+
+```json
+{"at":"2026-12-03T09:14:00Z","set":"images-pdq","current":"2026-12-02T12-00-00Z","accepted":1,"rejected":0,"last_rejected":"","pending":0}
+```
+
+`accepted` and `rejected` count since the status directory was made; `pending` is the uploads in
+the inbox. A reason file holds `name`, `reason` and `at`; for a snapshot `verify` refused, the
+reason ends with `verify`'s own message. The script needs bash, GNU coreutils and findutils,
+`flock`, and `setpriv`: it runs on Linux only.
+
+### The worker unit
+
+Choose one of the two units. `deploy/systemd/legit-hamming.dynamic-user.service` is what ran: a
+user systemd makes at each start, which suits a worker that writes nothing but its state and
+runtime files. `deploy/systemd/legit-hamming.service` runs as a fixed user, made once with
+`useradd --system --no-create-home --shell /usr/sbin/nologin legit-hamming`, for when another
+service must name the user.
+
+```sh
+install -m 0644 deploy/systemd/legit-hamming.dynamic-user.service /etc/systemd/system/legit-hamming.service
+systemd-analyze verify /etc/systemd/system/legit-hamming.service
+systemctl daemon-reload
+systemctl enable --now legit-hamming
+systemctl is-active legit-hamming
+journalctl -u legit-hamming -n 20
+cat /run/legit-hamming/stats.json
+```
+
+- `--state-dir` names a real directory: under `DynamicUser=yes` that is
+  `/var/lib/private/legit-hamming`, because `/var/lib/legit-hamming` is then a symbolic link,
+  which the program refuses.
+- `--consumer search-1` must be unique to this worker in its group.
+- `--max-result-bytes 4194304` is optional: it lowers the largest reply from the default 32 MiB
+  to 4 MiB.
+- With `--state-dir`, one process serves an index: see "How many workers" under
+  [Running it under a supervisor](#running-it-under-a-supervisor).
+
+Until the first snapshot is accepted, every search is answered `not_ready`, as designed.
+
+### Reading the stats file
+
+The worker writes `/run/legit-hamming/stats.json` at every heartbeat; [Stats file](#stats-file)
+says what each field is. A collector reads that file, never the log:
+
+```sh
+jq '{state, bulk_rate: .bulk.rate_per_s, fast_rate: .fast.rate_per_s, fast_median_us: .fast.median_us, ready: .totals.ready, backlog}' /run/legit-hamming/stats.json
+```
+
+### Before restarting the worker
+
+Pause the producer, then check that the worker has drained (exit status 0 means it has):
+
+```sh
+jq -e '.state == "running" and (now - .at) < 90 and .in_flight == 0
+       and .backlog != null and .backlog.waiting != null
+       and .backlog.waiting == 0 and .backlog.pending == 0' /run/legit-hamming/stats.json
+```
+
+It needs the stats file and `jq`, and a producer paused first. It is strict on purpose: a backlog
+that couldn't be read (`null`) is not an empty one, and a stats file older than three heartbeats
+means the worker isn't writing it. Drain because on `SIGTERM` a worker releases what it hasn't
+finished within the grace, and each release counts toward the delivery limit of three: repeated
+restarts under load end tasks as `max_deliveries_exceeded`, and with one worker nothing else takes
+them meanwhile.
+
+Compare the unit with the running process, before a restart and after editing a unit:
+
+```sh
+pid="$(systemctl show -p MainPID --value legit-hamming)"
+tr '\0' ' ' < "/proc/$pid/cmdline"; echo
+systemctl cat legit-hamming | sed -n 's/^ExecStart=//p' | grep -v '^$' | tail -n 1
+```
+
+### What the application owns
+
+- **Results**: acknowledge and delete each result handled (`XACK`, then `XDEL`), or trim the result
+  stream. A result stream nobody empties fills Redis.
+- **Reply keys** of the quick path: delete each once read, as the PHP example above does.
+- **Stale quick requests**: entries of `hamming_tasks:fast` older than 120 s, which the application
+  or an operator removes about once a minute:
+
+  ```sh
+  REDISCLI_AUTH="$(sed -n 's/^requirepass //p' /etc/streams-redis/password.conf)" \
+    redis-cli -p 6390 XTRIM hamming_tasks:fast MINID "$(( ($(date +%s) - 120) * 1000 ))"
+  ```
+
+  The password goes from the file into the environment of that one command, never typed and never
+  on a command line (`-a` would put it in the process list). This relies on entry ids made by `*`,
+  which are milliseconds; it removes entries pending or not; and `XTRIM … MINID` needs Redis 6.2,
+  which the worker needs anyway. With `--key-prefix`, the stream's name carries the prefix.
+- **Changes**: a change task never answered is sent again under the same `task_id`, so the worker
+  recognises a repeat: see [Changes](#changes-append-replace-and-remove).
+- **The producer's pace**, against the backlog the stats file reports.
+
+### Traps
+
+Met on the real machine, one line each: what went wrong, and the rule.
+
+- **An install re-run can undo a hand repair.** A unit fixed by hand was rewritten by a second run
+  of the script that installed it, unnoticed because the worker wasn't restarted: compare the unit
+  on disk with the running process before every restart.
+- **Never restart a worker that is busy.** Pause the producer and pass the drain check first.
+- **The distribution's Redis starts its own instance** on localhost:6379 with no password: disable
+  it when you run your own.
+- **A script tested with a stand-in is not tested.** The accept step was first tried with a stub
+  verifier, and the unit's flags weren't run before the first real start, which then failed
+  twice: start the real binary with the real flags on a test machine first.
+- **Results nobody deletes fill Redis.** With `noeviction` and a memory cap, a result stream that
+  grows unread reaches the cap, and then every write is refused, tasks and results alike:
+  acknowledge and delete each result handled.
+- **Byte flags before 0.1.2 took digits only.** A unit with `--max-result-bytes 4m` was refused at
+  start by 0.1.1; from 0.1.2 `k`, `m` and `g` work, and plain digits work in every release, which
+  is why the units write them.
+- **`DynamicUser=yes` and the state directory.** `/var/lib/<name>` is then a symbolic link, which
+  the program refuses: pass `--state-dir /var/lib/private/<name>`, or use the fixed-user unit.
+
+### What has been run where
+
+| What | Run where | Notes |
+|---|---|---|
+| Redis, as in `deploy/redis/` | On a production machine since 2 December 2026, Redis 8.0.5 from the distribution's package | There the password was a line in `redis.conf`; the `include`d password file is untested |
+| `legit-hamming serve` under the dynamic-user unit, `/var/lib/private` state directory, stats file | On a production machine since 3 December 2026, serving real snapshots of about 30 million 256-bit records with their ids (first load 1.7 s, tables built in 0.5 s, about 3 GB resident), and answering a first fifteen quick-path searches, all `success` and complete, while a hashing worker ran at full rate on the same machine, with round trips from a client on another machine over a private network of about 1 ms at radius 0 and 7 to 10 ms at radius 31 (both by the tables) and about 51 to 55 ms at radius 72 (by scan), a sample of fifteen searches, first figures, not percentiles. | Fifteen searches are a first check, not a measurement; answering searches over real data at volume is the lab check under Sizing. |
+| The service on about 90 million real 64-bit and about 4 million real 256-bit hashes, swaps under load, changes with a worker killed | A lab machine (the check under [Sizing](#sizing)) | Not with these unit files |
+| Changes (`--state-dir` with a feeder) in production | Not run | Lab only |
+| The upload user and its forced `rrsync` | On that machine: one real upload through the restricted key, about 1.2 GB in 30 parts, by `rsync -a` of the directory and then `CURRENT` in a second run. Later, with `-munge` added to the key line as it is here, one real upload of about 1.2 GB in 31 parts, pushed the same way, was accepted and served; a link pushed through the same key arrived pointing nowhere and the accept run removed it. | Without `-munge`, a link sent through the key arrives as a working link (checked); with it, pointing nowhere. Either way the accept script, not the key, refuses it. |
+| The accept script and its timer | On that machine, every minute, at two times. First, the script as first installed accepted that upload, with the real `verify` run as an unprivileged user, and the worker served it about 30 seconds later. Later, since 3 December 2026, the same machine has run an earlier form of this script with the same rules (checks in a staging directory outside the uploader's reach, quiet and stale checks on change times, pruning that keeps what `CURRENT` names plus one other), which accepted one real snapshot of about 30 million 256-bit records in 30 parts through staging, and it was served about 30 s later (loaded in about 2.5 s), with staging and the inbox empty afterwards and the set holding the served snapshot and one other; memory peaked at about twice the at-rest figure during the swap. In a later run there, that script, by then patched as this file is (a second look after the move, a root-only lock), accepted the upload made with `-munge`, removed the pushed link with its "not a directory" line, and pruned with three snapshots present: the served one and one other kept, the oldest removed; staging, the inbox and the rejected directory were empty afterwards. | The script published here differs from the one first installed (a settings file, a staging directory, change times, pruning that never removes what `CURRENT` names). The later script on that machine has the same rules but is not this file byte for byte: this file itself is checked by this crate's tests. Not yet seen on a host: a rejection. |
+| `legit-hamming` under the fixed-user unit | Not run | |
+| One worker serving two sets | Not run | The program allows it (`--index` repeats) |
+| An access-control list per producer and worker | Not run | |
+| The stale fast-lane `XTRIM` | Not stated | The application did its own |
+
+### What the tests cover
+
+The crate's tests run the accept script with bash against the real `legit-hamming verify`, on
+snapshots the library writes in a temporary directory: an upload accepted and then searched with
+`query`; uploads still in progress, still changing and stale; a `CURRENT` naming another
+directory; a damaged part, whose `verify` message is quoted in a reason file that stays valid JSON;
+symbolic links, plain files and directories where they don't belong; an upload swapped for a link
+to another directory just before it is moved, which is removed with that directory untouched; a
+lock that is a symbolic link, which stops the script; a name accepted twice; bad
+and reserved names; pruning, counted from acceptance rather than the times an upload carried, and
+never removing the snapshot served; a `CURRENT` that can't be replaced, which keeps what it named
+and prunes nothing; what an interrupted run left in staging, and a link there, removed with its
+target untouched; settings refused; and
+a second run while one holds the lock. They check that every flag in a unit is one `serve --help`
+lists, that byte flags are plain digits, that the two worker units differ only in their user and
+state directory, and that this README and every file under `deploy/` name nothing private and hold
+nothing secret-shaped, and name each other. systemd, sshd and `rrsync` are not run by the tests:
+the units are checked for their flags and their agreement with each other, not started, and the
+upload restriction is described here, not tested. Nor are `verify` as `nobody`, which needs root,
+or Redis with these settings. The tests that run the accept script are built on Linux only, where
+the script runs; on other systems the suite checks the unit files and the examples' text and does
+not run the script.
+
 ## Changes
+
+### 0.1.3
+
+Documentation and examples only: `deploy/` holds systemd units, a Redis configuration, the upload
+inbox and the accept script with its timer for running `serve`, and [Deploying](#deploying) walks
+through them. No behaviour changed.
 
 ### 0.1.2
 

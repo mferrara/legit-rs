@@ -1,0 +1,11 @@
+# /etc/systemd/system/legit-hamming-accept.timer. Enable it with
+# `systemctl enable --now legit-hamming-accept.timer`. See Deploying in the crate's README.
+[Unit]
+Description=Check the legit-hamming upload inbox every minute
+
+[Timer]
+OnCalendar=*:*:00
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

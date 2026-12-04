@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# legit-hamming-accept: move a finished, verified snapshot from a write-only upload inbox into the
+# set a `legit-hamming serve` worker serves, then name it in the set's CURRENT, written last and
+# replaced in one step. Run as root, once a minute, by legit-hamming-accept.timer. Install as
+# /usr/local/sbin/legit-hamming-accept, mode 0755. See Deploying in the crate's README.
+#
+# Settings: the file named by $LEGIT_HAMMING_ACCEPT_CONF, by default
+# /etc/legit-hamming/accept.conf (see accept.conf.example). It is read as shell.
+#
+# Needs bash, GNU coreutils and findutils, flock, and setpriv when VERIFY_USER is set.
+set -uo pipefail
+shopt -s dotglob nullglob   # a name starting with a dot is seen, and refused by the name rule
+export LC_ALL=C
+umask 022
+
+CONF="${LEGIT_HAMMING_ACCEPT_CONF:-/etc/legit-hamming/accept.conf}"
+die() { echo "legit-hamming-accept: $*" >&2; exit 2; }
+
+[ -f "$CONF" ] && [ ! -L "$CONF" ] || die "no settings file at $CONF"
+mode="$(stat -c %a "$CONF")" || die "can't read $CONF"
+(( (8#$mode & 8#022) == 0 )) || die "$CONF is writable by others than its owner"
+[ "$(id -u)" != 0 ] || [ "$(stat -c %u "$CONF")" = 0 ] || die "$CONF is not owned by root"
+
+ROOT=/srv/hamming
+SETS=""
+BIN=/usr/local/bin/legit-hamming
+VERIFY_USER=nobody
+VERIFY_GROUP=nogroup
+VERIFY_TIMEOUT=1800
+QUIET_SECONDS=10
+STALE_MINUTES=1440
+KEEP_ACCEPTED=2
+KEEP_REJECTED=2
+LOCK=/run/legit-hamming-accept.lock
+# shellcheck source=/dev/null
+. "$CONF"
+
+for v in VERIFY_TIMEOUT QUIET_SECONDS STALE_MINUTES KEEP_ACCEPTED KEEP_REJECTED; do
+  [[ "${!v}" =~ ^[0-9]+$ ]] || die "$v must be a number"
+done
+[ "$KEEP_ACCEPTED" -ge 1 ] || die "KEEP_ACCEPTED must be at least 1: the snapshot served is kept"
+[[ "$ROOT" == /* ]] && [ -d "$ROOT" ] && [ ! -L "$ROOT" ] || die "ROOT must be an existing directory, not a link"
+[ -x "$BIN" ] || die "no program at $BIN"
+if [ -n "$VERIFY_USER" ]; then
+  [ "$(id -u)" = 0 ] || die "VERIFY_USER needs root"
+  command -v setpriv >/dev/null || die "setpriv is not installed"
+  id -u "$VERIFY_USER" >/dev/null 2>&1 || die "no user $VERIFY_USER"
+  getent group "$VERIFY_GROUP" >/dev/null 2>&1 || die "no group $VERIFY_GROUP"
+fi
+# Split on spaces, never expanded as a pattern.
+read -r -a SET_NAMES <<< "$SETS"
+
+# Root opens the lock for writing: never through a link, nor where another user could make one.
+[ ! -L "$LOCK" ] || die "the lock $LOCK is a symbolic link"
+if [ "$(id -u)" = 0 ]; then
+  lockdir="$(dirname -- "$LOCK")"
+  mode="$(stat -c '%u %a' -- "$lockdir")" || die "can't read the lock's directory $lockdir"
+  [ "${mode%% *}" = 0 ] && (( (8#${mode#* } & 8#022) == 0 )) ||
+    die "the lock's directory $lockdir is writable by others than root"
+fi
+exec 9>"$LOCK" || die "can't open the lock $LOCK"
+flock -n 9 || exit 0   # another run is still working
+
+name_ok() {
+  [[ "$1" =~ ^[A-Za-z0-9_:-][A-Za-z0-9._:-]{0,127}$ ]] &&
+    [ "$1" != CURRENT ] && [ "$1" != CURRENT.new ] && [[ "$1" != *.reason.json ]]
+}
+json_str() { printf '%s' "$1" | tr -c '[:print:]' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+count() { local n; n="$(cat "$ROOT/status/$1" 2>/dev/null)"; [[ "$n" =~ ^[0-9]+$ ]] || n=0; echo "$n"; }
+bump() { echo $(( $(count "$1") + 1 )) > "$ROOT/status/$1"; }
+
+prune() { # directory, a name never removed (or empty), how many to keep in all
+  local dir="$1" keep="$2" n="$3" kept=0 path name
+  local dirs=("$dir"/*/)
+  # With nullglob an empty directory gives no word, and `ls` with none would list `.`: stop here.
+  [ "${#dirs[@]}" -gt 0 ] || return 0
+  [ -n "$keep" ] && [ -d "$dir/$keep" ] && kept=1
+  while IFS= read -r path; do
+    name="${path%/}"; name="${name##*/}"
+    [ "$name" = "$keep" ] && continue
+    if [ "$kept" -lt "$n" ]; then kept=$((kept + 1)); continue; fi
+    rm -rf -- "${dir:?}/$name" "$dir/$name.reason.json"
+  done < <(ls -1dt -- "${dirs[@]}")
+}
+
+reject() { # set, name, path, reason
+  local rej="$ROOT/rejected/$1"
+  # A link is never carried into rejected/, where touch and prune would act on it: only removed.
+  if [ -L "$3" ]; then rm -f -- "$3"; echo "removed $1/$(json_str "$2"): a symbolic link, not rejected"; return 0; fi
+  rm -rf -- "${rej:?}/$2" "$rej/$2.reason.json"
+  mv -- "$3" "$rej/$2" 2>/dev/null || rm -rf -- "$3"
+  [ -d "$rej/$2" ] && touch -h -- "$rej/$2"
+  printf '{"name":"%s","reason":"%s","at":"%s"}\n' "$(json_str "$2")" "$(json_str "$4")" \
+    "$(date -u +%FT%TZ)" > "$rej/$2.reason.json"
+  printf '%s\n' "$2" > "$ROOT/status/$1.last_rejected"
+  bump "$1.rejected"
+  echo "rejected $1/$2: $4"
+  prune "$rej" "" "$KEEP_REJECTED"
+}
+
+verify() {
+  if [ -n "$VERIFY_USER" ]; then
+    timeout "$VERIFY_TIMEOUT" setpriv --reuid "$VERIFY_USER" --regid "$VERIFY_GROUP" --clear-groups "$BIN" verify "$1"
+  else
+    timeout "$VERIFY_TIMEOUT" "$BIN" verify "$1"
+  fi
+}
+
+bad=0
+for SET in "${SET_NAMES[@]}"; do
+  [[ "$SET" =~ ^[a-z0-9_-]{1,32}$ ]] || { echo "skipped set $(json_str "$SET"): not an index name"; continue; }
+  IN="$ROOT/inbox/$SET"; STAGE="$ROOT/staging/$SET"; OUT="$ROOT/sets/$SET"
+  if [ -L "$IN" ] || [ ! -d "$IN" ] || [ -L "$OUT" ] || [ ! -d "$OUT" ]; then
+    echo "skipped set $SET: its inbox or set directory is missing or a link"; continue
+  fi
+  install -d -m 711 "$ROOT/staging" "$STAGE"
+  install -d -m 700 "$ROOT/rejected"
+  install -d -m 755 "$ROOT/rejected/$SET" "$ROOT/status"
+  if [ "$(stat -c %d "$IN")" != "$(stat -c %d "$STAGE")" ] || [ "$(stat -c %d "$IN")" != "$(stat -c %d "$OUT")" ]; then
+    echo "skipped set $SET: inbox, staging and set must be on one filesystem"; continue
+  fi
+
+  # What an interrupted run left behind is rejected, never served; a link there, only removed.
+  for d in "$STAGE"/*; do reject "$SET" "${d##*/}" "$d" "interrupted while it was being checked"; done
+
+  for d in "$IN"/*; do
+    n="${d##*/}"
+    if [ -L "$d" ] || [ ! -d "$d" ]; then rm -f -- "$d"; echo "removed $SET/$(json_str "$n"): not a directory"; continue; fi
+    if [ ! -e "$d/CURRENT" ] && [ ! -L "$d/CURRENT" ]; then
+      # Still uploading. An upload with nothing new for STALE_MINUTES is dropped. Should it have
+      # been swapped for a link meanwhile, rm -rf removes the link, never what it points at.
+      if [ -z "$(find "$d" -cmin "-$STALE_MINUTES" -print -quit)" ]; then
+        rm -rf -- "$d"; echo "dropped $SET/$(json_str "$n"): unfinished, nothing new for $STALE_MINUTES minutes"
+      fi
+      continue
+    fi
+    # Wait until nothing in it has changed for QUIET_SECONDS (the change time, which rsync can't copy).
+    [ -n "$(find "$d" -newerct "-$QUIET_SECONDS seconds" -print -quit)" ] && continue
+
+    # Out of the uploader's reach before anything is checked.
+    if name_ok "$n"; then s="$n"; else bad=$((bad + 1)); s="bad-name-$(date -u +%s)-$$-$bad"; fi
+    mv -- "$d" "$STAGE/$s" || { echo "FAILED to move $SET/$s out of the inbox"; continue; }
+    d="$STAGE/$s"
+    # Looked at twice: the uploader can swap the entry for a link or a file between the first look
+    # and the move. Only root writes in staging, so what was moved can't change now: this is final.
+    if [ -L "$d" ] || [ ! -d "$d" ]; then
+      if [ -L "$d" ]; then rm -f -- "$d"; else rm -rf -- "$d"; fi
+      echo "removed $SET/$(json_str "$n"): not a directory"; continue
+    fi
+    # Neither follows a link, whatever is found: -h for chown, and find never follows its start.
+    # Files at the top only: a process the uploader left inside could still write in a deeper
+    # directory, and swap a file there for a link before chmod; deeper content is refused anyway.
+    [ "$(id -u)" = 0 ] && chown -hR root:root -- "$d"
+    find "$d" -maxdepth 0 -type d -exec chmod 755 {} +
+    find "$d" -mindepth 1 -maxdepth 1 -type f -exec chmod 644 {} +
+
+    name_ok "$n" || { reject "$SET" "$s" "$d" "the directory name is not a valid snapshot name"; continue; }
+    if [ -L "$d/CURRENT" ] || [ ! -f "$d/CURRENT" ] || [ "$(head -c 200 "$d/CURRENT" | head -n 1 | tr -d '\r')" != "$n" ]; then
+      reject "$SET" "$n" "$d" "CURRENT does not name its own directory"; continue
+    fi
+    [ -z "$(find "$d" -mindepth 1 ! -type f -print -quit)" ] || { reject "$SET" "$n" "$d" "it holds something that is not a plain file"; continue; }
+    if [ -e "$OUT/$n" ] || [ -L "$OUT/$n" ]; then reject "$SET" "$n" "$d" "a snapshot of that name was already accepted"; continue; fi
+    rm -f -- "$d/CURRENT"
+
+    if out="$(verify "$d" 2>&1)"; then
+      mv -- "$d" "$OUT/$n" || { echo "FAILED to move $SET/$n into the set"; continue; }
+      touch -- "$OUT/$n"
+      # CURRENT last, replaced in one step; -T so a CURRENT that is a directory is refused, never
+      # entered. Only once both steps succeeded is it accepted, and only then is anything pruned.
+      rm -f -- "$OUT/CURRENT.new" 2>/dev/null
+      if printf '%s\n' "$n" > "$OUT/CURRENT.new" && mv -f -T -- "$OUT/CURRENT.new" "$OUT/CURRENT"; then
+        bump "$SET.accepted"
+        echo "accepted $SET/$n"
+        prune "$OUT" "$n" "$KEEP_ACCEPTED"
+      else
+        # What CURRENT named is still served, and nothing is pruned. The snapshot leaves the set,
+        # so the same name can be uploaded again.
+        if [ -f "$OUT/CURRENT.new" ] || [ -L "$OUT/CURRENT.new" ]; then rm -f -- "$OUT/CURRENT.new"; fi
+        reject "$SET" "$n" "$OUT/$n" "the set's CURRENT could not be replaced; what it named is still served"
+      fi
+    else
+      reject "$SET" "$n" "$d" "verify failed: $(printf '%s' "$out" | tail -c 400)"
+    fi
+  done
+
+  printf '{"at":"%s","set":"%s","current":"%s","accepted":%d,"rejected":%d,"last_rejected":"%s","pending":%d}\n' \
+    "$(date -u +%FT%TZ)" "$SET" "$(json_str "$(head -c 140 "$OUT/CURRENT" 2>/dev/null | head -n 1)")" \
+    "$(count "$SET.accepted")" "$(count "$SET.rejected")" \
+    "$(json_str "$(head -c 140 "$ROOT/status/$SET.last_rejected" 2>/dev/null | head -n 1)")" \
+    "$(find "$IN" -mindepth 1 -maxdepth 1 -type d | wc -l)" \
+    > "$ROOT/status/$SET.json.tmp" && mv -f -- "$ROOT/status/$SET.json.tmp" "$ROOT/status/$SET.json"
+done
+exit 0
