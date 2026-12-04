@@ -908,6 +908,12 @@ fn a_state_directory_that_is_a_symbolic_link_is_refused_by_a_reader_and_a_writer
         .set
         .publish("s0", &records_of(&BTreeMap::from([(7u64, 0xaau64)])));
     std::os::unix::fs::symlink(other.state.0.join(INDEX), harness.state.0.join(INDEX)).expect("a link");
+    // Each refusal says it is a link, and where to.
+    let linked_to = format!(
+        "`{}` is a symbolic link to `{}`; it must be a directory, not a link",
+        harness.state.0.join(INDEX).display(),
+        other.state.0.join(INDEX).display()
+    );
     let spec = || vec![SetSpec::index(INDEX, harness.set.path())];
     // A reader refuses the index, and replays nothing through the link...
     let reader = Catalog::new(spec(), harness.config(false)).expect("a reader opens");
@@ -919,7 +925,7 @@ fn a_state_directory_that_is_a_symbolic_link_is_refused_by_a_reader_and_a_writer
     assert!(
         stats["refused"]
             .as_str()
-            .is_some_and(|reason| reason.contains("symbolic link")),
+            .is_some_and(|reason| reason.contains(&linked_to)),
         "{stats}"
     );
     let search = json!({"format": 1, "index": INDEX, "width": 64, "radius": 0, "values": ["0000000000000001"]});
@@ -927,7 +933,7 @@ fn a_state_directory_that_is_a_symbolic_link_is_refused_by_a_reader_and_a_writer
     assert_eq!(error.error_type, ErrorType::NotReady);
     // ...and a writer doesn't open.
     let error = Catalog::new(spec(), harness.config(true)).expect_err("refused");
-    assert!(error.contains("symbolic link"), "{error}");
+    assert!(error.contains(&linked_to), "{error}");
 }
 
 #[cfg(unix)]

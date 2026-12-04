@@ -816,6 +816,9 @@ task takes from the caller's side.
 | `--max-remove-ids` | 10,000 ids a `remove` | `too_many_values` |
 | `--max-log-bytes` | 256 MiB of an index's change log | `log_full` |
 
+The byte flags, `--max-options-bytes`, `--max-result-bytes`, `--max-log-bytes` and `--table-memory`,
+take a number of bytes alone or with `k`, `m` or `g` for KiB, MiB or GiB: `--max-result-bytes 4m`.
+
 The result bound keeps a reply within the stream's entry bound (64 MiB; `serve` refuses a
 `--max-result-bytes` above it, less 64 KiB for the envelope) after the work is done. Before the
 search, each query's share of it is worked out: `--max-result-bytes` (or, on a stream, the room
@@ -1368,6 +1371,12 @@ PrivateTmp=true
 WantedBy=multi-user.target
 ```
 
+The program refuses a state directory that is a symbolic link. With `DynamicUser=yes`, systemd
+makes `/var/lib/<name>` a symbolic link to `/var/lib/private/<name>`, so either run it as a fixed
+user, as the unit above does, or pass the `private/` path to `--state-dir`. The unit above works
+because with `User=hamming`, `StateDirectory=legit-hamming` makes `/var/lib/legit-hamming` a
+directory, not a link.
+
 `SIGTERM` or `SIGINT` stops it cleanly: it takes no new task, gives the task it runs the shutdown
 grace, releases the rest to other workers, and exits 0; a second signal ends it at once. A load in
 progress isn't waited for. After a restart the sets load again from their `CURRENT` before the
@@ -1416,7 +1425,7 @@ covers the interval since the last one in the file. A `PATH` whose directory doe
 `serve` before it starts, with exit status 2.
 
 ```json
-{"format":1,"program":"legit-hamming","version":"0.1.1","state":"running","started_at":1796212800,
+{"format":1,"program":"legit-hamming","version":"0.1.2","state":"running","started_at":1796212800,
  "at":1796216400,"uptime_s":3600,"interval_s":30.001,"in_flight":1,
  "bulk":{"answered":1210,"failed":3,"rate_per_s":0.4,"median_us":48100,"p95_us":131000,"p99_us":262000},
  "fast":{"answered":902116,"failed":12,"rate_per_s":251.37,"median_us":281,"p95_us":529,"p99_us":861},
@@ -1531,6 +1540,11 @@ directory of its own.
   `legit-hamming verify` prints the library's full message to the person who runs it.
 
 ## Changes
+
+### 0.1.2
+
+`--max-options-bytes`, `--max-result-bytes` and `--max-log-bytes` take a `k`, `m` or `g` suffix as
+`--table-memory` does, and a state directory refused as a symbolic link is named with its target.
 
 ### 0.1.1
 

@@ -46,7 +46,7 @@ Indexes (query, stats, serve):
 Limits (query, stats, serve), each checked before a search starts, but the search budgets:
   --max-values-fast N       values a quick request may hold (default: 1)
   --max-values N            values a bulk task may hold (default: 5000)
-  --max-options-bytes N     the longest options read (default: 1048576)
+  --max-options-bytes BYTES the longest options read, k, m or g allowed (default: 1048576)
   --max-radius-64 N         the largest radius at 64 bits (default: 16)
   --max-radius-256 N        the largest radius at 256 bits (default: 96)
   --max-matches N           matches kept a query, the nearest (default: 10000)
@@ -54,12 +54,12 @@ Limits (query, stats, serve), each checked before a search starts, but the searc
                             seconds, and the reply follows as soon as what was collected is
                             merged and written (default: 2)
   --query-time S            the same for a bulk task, all its values together (default: 30)
-  --max-result-bytes N      the largest result object (default: 33554432)
+  --max-result-bytes BYTES  the largest result object, k, m or g allowed (default: 33554432)
   --max-change-records N    records an append or replace task may hold (default: 1000)
   --max-remove-ids N        ids a remove task may hold (default: 10000)
-  --max-log-bytes N         an index's change log; past it, changes are refused with
-                            log_full, and a log longer than it and one largest task isn't
-                            read: raise it to read one (default: 268435456)
+  --max-log-bytes BYTES     an index's change log, k, m or g allowed; past it, changes are
+                            refused with log_full, and a log longer than it and one largest
+                            task isn't read: raise it to read one (default: 268435456)
 
 Query:
   --input FILE              read from FILE rather than standard input
@@ -301,19 +301,19 @@ fn parse(rest: &[String], allowed: &[&str], positional: bool) -> Result<Argument
             "--state-dir" => arguments.load.state_dir = Some(PathBuf::from(value()?)),
             "--max-change-records" => limits.max_change_records = number(flag, &value()?, 1)?,
             "--max-remove-ids" => limits.max_remove_ids = number(flag, &value()?, 1)?,
-            "--max-log-bytes" => limits.max_log_bytes = number(flag, &value()?, 1)?,
+            "--max-log-bytes" => limits.max_log_bytes = byte_count(flag, &value()?, 1)?,
             "--repeat-window" => {
                 arguments.load.repeat_window = Duration::from_millis(millis(flag, &value()?)?);
             }
             "--max-values-fast" => limits.max_values_fast = number(flag, &value()?, 1)?,
             "--max-values" => limits.max_values = number(flag, &value()?, 1)?,
-            "--max-options-bytes" => limits.max_options_bytes = number(flag, &value()?, 1)?,
+            "--max-options-bytes" => limits.max_options_bytes = byte_count(flag, &value()?, 1)?,
             "--max-radius-64" => limits.max_radius_64 = number(flag, &value()?, 0)?,
             "--max-radius-256" => limits.max_radius_256 = number(flag, &value()?, 0)?,
             "--max-matches" => limits.max_matches = number(flag, &value()?, 1)?,
             "--fast-query-time" => limits.query_time_fast_ms = millis(flag, &value()?)?,
             "--query-time" => limits.query_time_ms = millis(flag, &value()?)?,
-            "--max-result-bytes" => limits.max_result_bytes = number(flag, &value()?, 1)?,
+            "--max-result-bytes" => limits.max_result_bytes = byte_count(flag, &value()?, 1)?,
             "--input" => arguments.input = Some(PathBuf::from(value()?)),
             "--lane" => {
                 arguments.lane = match value()?.as_str() {
@@ -387,27 +387,45 @@ fn millis(flag: &str, text: &str) -> Result<u64, Usage> {
     }
 }
 
+/// A number of bytes: digits, alone or followed by `k`, `m` or `g` (either case) for KiB, MiB or
+/// GiB. `None` for anything else, a sign, a fraction or a space included, and for a count past
+/// `u64::MAX`, which is refused rather than wrapped.
+fn bytes(text: &str) -> Option<u64> {
+    let (digits, shift) = match text.as_bytes().last() {
+        Some(b'k' | b'K') => (&text[..text.len() - 1], 10),
+        Some(b'm' | b'M') => (&text[..text.len() - 1], 20),
+        Some(b'g' | b'G') => (&text[..text.len() - 1], 30),
+        _ => (text, 0),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok()?.checked_mul(1 << shift)
+}
+
+/// A byte flag's value, as [`bytes`] reads it, of at least `least` and within `T`.
+fn byte_count<T: TryFrom<u64>>(flag: &str, text: &str, least: u64) -> Result<T, Usage> {
+    bytes(text)
+        .filter(|&count| count >= least)
+        .and_then(|count| T::try_from(count).ok())
+        .ok_or_else(|| {
+            Usage(format!(
+                "`{flag}` takes a number of bytes of at least {least}, optionally followed by k, m or g, not `{}`",
+                service::shorten(text, 32)
+            ))
+        })
+}
+
 fn table_memory(text: &str) -> Result<TableMemory, Usage> {
     if text == "auto" {
         return Ok(TableMemory::Auto);
     }
-    let (digits, shift) = match text.char_indices().last() {
-        Some((at, 'k' | 'K')) => (&text[..at], 10),
-        Some((at, 'm' | 'M')) => (&text[..at], 20),
-        Some((at, 'g' | 'G')) => (&text[..at], 30),
-        _ => (text, 0),
-    };
-    digits
-        .parse::<u64>()
-        .ok()
-        .and_then(|bytes| bytes.checked_mul(1 << shift))
-        .map(TableMemory::Bytes)
-        .ok_or_else(|| {
-            Usage(format!(
-                "`--table-memory` is `auto` or bytes with an optional k, m or g, not `{}`",
-                service::shorten(text, 32)
-            ))
-        })
+    bytes(text).map(TableMemory::Bytes).ok_or_else(|| {
+        Usage(format!(
+            "`--table-memory` is `auto` or bytes with an optional k, m or g, not `{}`",
+            service::shorten(text, 32)
+        ))
+    })
 }
 
 /// The catalog of the sets on the command line, loaded once, each event told on standard error.
@@ -574,4 +592,125 @@ fn info() -> Result<ExitCode, Usage> {
         return Ok(ExitCode::from(2));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(rest: &[&str]) -> Result<Arguments, String> {
+        let rest: Vec<String> = rest.iter().map(|&argument| argument.to_owned()).collect();
+        let allowed: Vec<&str> = SET_FLAGS.iter().chain(&["--input", "--lane"]).copied().collect();
+        parse(&rest, &allowed, false).map_err(|Usage(message)| message)
+    }
+
+    #[test]
+    fn a_byte_flag_takes_digits_with_an_optional_k_m_or_g() {
+        let limits = parsed(&[
+            "--max-result-bytes",
+            "4m",
+            "--max-log-bytes",
+            "1g",
+            "--max-options-bytes=64k",
+        ])
+        .expect("parsed")
+        .limits;
+        assert_eq!(
+            (limits.max_result_bytes, limits.max_log_bytes, limits.max_options_bytes),
+            (4_194_304, 1_073_741_824, 65_536)
+        );
+        let limits = parsed(&[
+            "--max-result-bytes",
+            "4M",
+            "--max-log-bytes",
+            "1G",
+            "--max-options-bytes",
+            "64K",
+        ])
+        .expect("parsed")
+        .limits;
+        assert_eq!(
+            (limits.max_result_bytes, limits.max_log_bytes, limits.max_options_bytes),
+            (4_194_304, 1_073_741_824, 65_536)
+        );
+        // Plain numbers read as they always have...
+        let limits = parsed(&[
+            "--max-result-bytes",
+            "4000000",
+            "--max-log-bytes",
+            "300000000",
+            "--max-options-bytes",
+            "300",
+        ])
+        .expect("parsed")
+        .limits;
+        assert_eq!(
+            (limits.max_result_bytes, limits.max_log_bytes, limits.max_options_bytes),
+            (4_000_000, 300_000_000, 300)
+        );
+        // ...and `--table-memory` reads the same spellings, with `auto` and `0`.
+        assert_eq!(table_memory("2g").ok(), Some(TableMemory::Bytes(2 << 30)));
+        assert_eq!(table_memory("0").ok(), Some(TableMemory::Bytes(0)));
+        assert_eq!(table_memory("auto").ok(), Some(TableMemory::Auto));
+    }
+
+    #[test]
+    fn a_byte_flag_refuses_anything_else_and_says_what_it_takes() {
+        for flag in ["--max-result-bytes", "--max-log-bytes", "--max-options-bytes"] {
+            for bad in [
+                "4x",
+                "1.5m",
+                "m",
+                "-1",
+                "",
+                "+4",
+                "4 m",
+                "4kb",
+                "0",
+                "0k",
+                "18446744073709551616",
+                "17179869184g",
+            ] {
+                let message = parsed(&[flag, bad]).expect_err(bad);
+                assert_eq!(
+                    message,
+                    format!(
+                        "`{flag}` takes a number of bytes of at least 1, optionally followed by k, m or g, not `{bad}`"
+                    )
+                );
+            }
+        }
+        assert!(table_memory("1.5m").is_err() && table_memory("17179869184g").is_err());
+    }
+
+    #[test]
+    fn a_suffixed_byte_flag_starts_query_and_serve_as_the_equal_number_does() {
+        let query: Vec<&str> = SET_FLAGS.iter().chain(&["--input", "--lane"]).copied().collect();
+        #[cfg(feature = "serve")]
+        let serve: Vec<&str> = SET_FLAGS.iter().chain(&SERVE_FLAGS).copied().collect();
+        #[cfg(not(feature = "serve"))]
+        let serve: Vec<&str> = SET_FLAGS.to_vec();
+        for allowed in [query, serve] {
+            let read = |values: [&str; 3]| {
+                let rest: Vec<String> = [
+                    "--index",
+                    "images=/tmp",
+                    "--max-result-bytes",
+                    values[0],
+                    "--max-log-bytes",
+                    values[1],
+                    "--max-options-bytes",
+                    values[2],
+                ]
+                .iter()
+                .map(|&argument| argument.to_owned())
+                .collect();
+                parse(&rest, &allowed, false)
+                    .map_or_else(|Usage(message)| message, |arguments| format!("{arguments:?}"))
+            };
+            // Every setting is the same, so every later check, `serve`'s against a stream entry's
+            // room among them, sees the same numbers.
+            assert_eq!(read(["4m", "1g", "64k"]), read(["4194304", "1073741824", "65536"]));
+        }
+    }
 }
