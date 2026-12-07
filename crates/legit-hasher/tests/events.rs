@@ -224,9 +224,12 @@ fn the_first_document_is_numbered_1_and_empty_and_the_last_says_stopped() {
     assert!(last.records.is_empty());
 }
 
-/// Pair each record's time with a result's `processing_ms`, both sorted, and check them within
-/// 10%, or 1 ms for a time under 10 ms, as `processing_ms` is a whole number of milliseconds.
-fn assert_times_match(mut took_us: Vec<u64>, results: &[TaskResult]) {
+/// Pair each record's time with a result's `processing_ms`, both sorted, and check the record's is
+/// never the later. The record's time is taken when the handler returns, and `processing_ms` when
+/// the worker writes the result, after it, so the two agree only as closely as the scheduler lets
+/// them: a busy machine can put any time between. All that holds whatever it does is the order,
+/// with 1 ms allowed as `processing_ms` is cut to a whole number of milliseconds.
+fn assert_times_not_later(mut took_us: Vec<u64>, results: &[TaskResult]) {
     let mut processing: Vec<u64> = results
         .iter()
         .map(|result| result.processing_ms().expect("`processing_ms`"))
@@ -235,11 +238,9 @@ fn assert_times_match(mut took_us: Vec<u64>, results: &[TaskResult]) {
     processing.sort_unstable();
     assert_eq!(took_us.len(), processing.len());
     for (took, processing) in took_us.iter().zip(&processing) {
-        let took_ms = *took as f64 / 1_000.0;
-        let processing = *processing as f64;
         assert!(
-            (took_ms - processing).abs() <= (processing * 0.1).max(1.0),
-            "{took_ms} ms for {processing} ms: {took_us:?}"
+            *took < (processing + 1) * 1_000,
+            "{took} µs for {processing} ms: {took_us:?}"
         );
     }
 }
@@ -313,8 +314,8 @@ fn each_task_is_its_lane_its_outcome_and_its_time_in_the_order_answered() {
         rows[12..].iter().map(|row| (row[1], row[2])).collect::<Vec<_>>(),
         [(1, 1), (1, 1), (1, 1), (1, 0), (1, 1)]
     );
-    assert_times_match(rows[..12].iter().map(|row| row[3]).collect(), &bulk_results);
-    assert_times_match(rows[12..].iter().map(|row| row[3]).collect(), &fast_results);
+    assert_times_not_later(rows[..12].iter().map(|row| row[3]).collect(), &bulk_results);
+    assert_times_not_later(rows[12..].iter().map(|row| row[3]).collect(), &fast_results);
     // A time is measured to the microsecond, and the slowest task waited 140 ms for its image.
     assert!(rows[..12].iter().any(|row| row[3] >= 140_000), "{rows:?}");
 }

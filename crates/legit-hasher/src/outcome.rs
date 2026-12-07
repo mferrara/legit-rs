@@ -118,7 +118,7 @@ pub struct Runner {
     pub name: &'static str,
     /// The runner's version.
     pub version: &'static str,
-    /// The exact `legit-hashes` release it was built with, such as `0.2.1`. Definitions never
+    /// The exact `legit-hashes` release it was built with, such as `0.2.2`. Definitions never
     /// change within one, or ever.
     pub hashes: &'static str,
     /// The decoder and its exact release, such as `image 0.25.10`. A decoder release can change
@@ -131,7 +131,7 @@ pub struct Runner {
 pub const RUNNER: Runner = Runner {
     name: "legit-hasher",
     version: env!("CARGO_PKG_VERSION"),
-    hashes: "0.2.1",
+    hashes: "0.2.2",
     decoder: "image 0.25.10",
 };
 

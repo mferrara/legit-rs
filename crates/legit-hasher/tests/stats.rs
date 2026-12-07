@@ -189,7 +189,7 @@ fn exact(values: &mut [u64], quantile: f64) -> f64 {
 }
 
 #[test]
-fn the_median_and_95th_percentile_are_within_a_tenth_of_the_results_processing_ms() {
+fn the_median_and_95th_percentile_are_at_most_a_tenth_over_the_results_processing_ms() {
     let image = support::png(&DynamicImage::ImageRgb8(support::scene(32, 32)));
     let http = HttpServer::start(vec![("scene.png", image)]);
     let mut config = config();
@@ -227,12 +227,19 @@ fn the_median_and_95th_percentile_are_within_a_tenth_of_the_results_processing_m
     let bulk = &document["bulk"];
     assert_eq!(bulk["answered"], 40);
     assert_eq!(bulk["failed"], 0);
+    // A figure is within a tenth of the time the handlers took, which is taken when each returns,
+    // before the worker writes the result and takes its `processing_ms`. So a figure is at most a
+    // tenth over the results' own, with 1 ms allowed as `processing_ms` is cut to a whole number
+    // of milliseconds; how far under depends on the scheduler, and only the wait each task was
+    // sure to have bounds it below.
+    let mut waits: Vec<u64> = (0..40).map(|n| 30 + 10 * n).collect();
     for (figure, quantile) in [("median_ms", 0.5), ("p95_ms", 0.95)] {
         let got = bulk[figure].as_f64().expect(figure);
         let want = exact(&mut processing, quantile);
+        let waited = exact(&mut waits, quantile);
         assert!(
-            (got - want).abs() <= want * 0.1,
-            "{figure}: {got} for {want} of {processing:?}"
+            got <= (want + 1.0) * 1.1 && got >= waited * 0.9,
+            "{figure}: {got} for {want} of {processing:?}, having waited {waited} ms"
         );
     }
     assert!(bulk["median_ms"].as_f64() < bulk["p95_ms"].as_f64());
@@ -775,8 +782,10 @@ fn a_failed_write_leaves_the_last_document_written_the_baseline_with_the_times_s
     let scratch = Scratch::new("stats-later-failure");
     let path = scratch.path("stats.json");
     let mut file = StatsFile::new(&path).expect("the directory exists");
-    file.write(meter.sample(), StatsState::Running).expect("written");
+    // The test's clock starts before the sample the next interval is measured from, so that
+    // interval is never the longer of the two, however long the write after the sample takes.
     let written_at = Instant::now();
+    file.write(meter.sample(), StatsState::Running).expect("written");
 
     // Three tasks answered before a write that fails, none after it...
     let tasks: Vec<Task> = (0..3).map(|n| text_task(&format!("text {n}"), TEXT_OPTIONS)).collect();
@@ -796,7 +805,7 @@ fn a_failed_write_leaves_the_last_document_written_the_baseline_with_the_times_s
     // ...so the next document covers the interval since the last one written, those tasks included.
     let interval = document["interval_s"].as_f64().expect("an interval");
     assert!(
-        interval >= 0.1 && interval <= since_written + 0.01,
+        interval >= 0.1 && interval <= since_written + 0.000_5,
         "{interval} s: {document}"
     );
     let rate = document["bulk"]["rate_per_s"].as_f64().expect("a rate");
