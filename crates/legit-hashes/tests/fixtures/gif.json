@@ -1,0 +1,67 @@
+{
+  "animated": {
+    "file_sha256": "ac43ea60d72130548076534947ba019943b8cf24d2cce16dbde8d504a4eaa1c9",
+    "hashes": {
+      "average-v1": "average-v1:256ed562962ca953",
+      "blockhash-v1": "blockhash-v1:46a3cdc61f8d7816f36bc6d60d689291eb225e0d2cdb51b5a34a55acb37846b3",
+      "difference-v1": "difference-v1:cd84294a325461a5",
+      "pdq-v1": "pdq-v1:1802f24f49ffd7aac4287d85ce1b6c90ccaf5d384c2a336b4c0261fcceb2f867",
+      "perceptual-v1": "perceptual-v1:e2f3a61f206b0eac"
+    },
+    "height": 48,
+    "pixels_sha256": "73550f2c4e8b4be436f93dda263bcc6a48398952b7d8826f00625e3418ff0b3e",
+    "width": 64
+  },
+  "interlaced": {
+    "file_sha256": "b87944c80004cc586ae7e25d7ffcc16a126779c8d7c65da9b7ea21dfbad9d663",
+    "hashes": {
+      "average-v1": "average-v1:a74e5943963c6973",
+      "blockhash-v1": "blockhash-v1:c4e389c6378978b5e36b46d4c96835b1ef26560d28daf125a2d64dbca359c4a3",
+      "difference-v1": "difference-v1:4d94a9ce125463a5",
+      "pdq-v1": "pdq-v1:136ff64d13ffd6aadc00f913dc1368901caf7f38543b216a5412e17cdc334147",
+      "perceptual-v1": "perceptual-v1:e2f3a29f242b0e9c"
+    },
+    "height": 48,
+    "pixels_sha256": "b3a1e9f855e3c8c0ad2e52f23620572d3f9817ee1018b382baaf13710e25d298",
+    "width": 64
+  },
+  "local-table": {
+    "file_sha256": "f7540120cb1a3e4f20df601bf3ea256030c2d38d96335e974ff8436fa1055f8e",
+    "hashes": {
+      "average-v1": "average-v1:30618b1e346143cf",
+      "blockhash-v1": "blockhash-v1:8d731dc6348cd93ab363e6470d4cb2d8e5b257252e4ad89cb17954b3b14e6398",
+      "difference-v1": "difference-v1:43952f7660c78faa",
+      "pdq-v1": "pdq-v1:85d02e043fd92600742a297ff8182177783e213f347b25dcfefdbde10c03a1f9",
+      "perceptual-v1": "perceptual-v1:a04f6043d6952fee"
+    },
+    "height": 48,
+    "pixels_sha256": "d8bfe9e9df4043508dc31e880a3c4a49b8d11ce957feab023e171dfbe5797799",
+    "width": 64
+  },
+  "offset-frame": {
+    "file_sha256": "f0c011061465b339cdcbf170657fefe3e259c2ec8300e24845d516855200bc9d",
+    "hashes": {
+      "average-v1": "average-v1:00007c7c7e5c0000",
+      "blockhash-v1": "blockhash-v1:ffffffffffffffffe08fe80fe10fe20fc007c007e007ffffffffffffffffffff",
+      "difference-v1": "difference-v1:0000d0d4e4f80000",
+      "pdq-v1": "pdq-v1:cf2d0e817cf0f9a59309365aecb6c93e615a84e19da1329337a5ca5e685e65a1",
+      "perceptual-v1": "perceptual-v1:c2c33d3dd26cc2c3"
+    },
+    "height": 48,
+    "pixels_sha256": "22c540812d29cf2d9e54825ab3e11b23ff79d0a7322324e65096d10f1aa2554e",
+    "width": 64
+  },
+  "transparent-index": {
+    "file_sha256": "158d893911eef8017a3e1184e3b89638d428bb09e603fe6d2f1d5c165a5eb161",
+    "hashes": {
+      "average-v1": "average-v1:256ed562962ca953",
+      "blockhash-v1": "blockhash-v1:76b9c87696c87c90f92936474d4e12d9a1b2c7242ed85db5b24b45863b1c66bb",
+      "difference-v1": "difference-v1:cd84294a325461a5",
+      "pdq-v1": "pdq-v1:1802f24f49ffd7aac4287d85ce1b6c90ccaf5d384c2a336b4c0261fcceb2f867",
+      "perceptual-v1": "perceptual-v1:e2f3a61f206b0eac"
+    },
+    "height": 48,
+    "pixels_sha256": "514bc91111e71f78ed773ce6b7507d6076eb918e5dee6e895e9925fbc26b9f25",
+    "width": 64
+  }
+}

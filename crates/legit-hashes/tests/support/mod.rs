@@ -525,3 +525,6 @@ pub fn minhash_sets() -> Vec<serde_json::Value> {
         .expect("the reference has entries")
         .clone()
 }
+/// The GIF writer, for the `gif` feature's tests.
+#[cfg(feature = "gif")]
+pub mod gif;

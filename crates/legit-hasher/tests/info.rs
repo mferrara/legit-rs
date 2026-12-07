@@ -83,7 +83,12 @@ fn info_reports_the_format_limits_and_the_cpu() {
     assert_eq!(info["format"], 1);
     assert_eq!(info["runner"]["name"], "legit-hasher");
     assert_eq!(info["runner"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(info["image_formats"], serde_json::json!(["jpeg", "png"]));
+    let formats = if cfg!(feature = "gif") {
+        serde_json::json!(["gif", "jpeg", "png"])
+    } else {
+        serde_json::json!(["jpeg", "png"])
+    };
+    assert_eq!(info["image_formats"], formats);
     assert_eq!(info["limits"]["max_file_bytes"], legit_hashes::DECODE_MAX_INPUT);
     assert_eq!(info["limits"]["max_side"], legit_hashes::DECODE_MAX_DIMENSION);
     assert_eq!(info["limits"]["max_pixels"], 40_000_000);
@@ -163,7 +168,7 @@ fn the_reported_releases_are_the_ones_the_lock_file_pins() {
     let image_dependencies = locked_dependencies(&lock, "image");
     let decoders = legit_hasher::DECODERS;
     assert_eq!(runner.decoders(), decoders);
-    for (format, decoder) in [("jpeg", decoders.jpeg), ("png", decoders.png)] {
+    for &(format, decoder) in &built_decoders() {
         let (name, version) = decoder.split_once(' ').expect("`<crate> <release>`");
         assert_eq!(
             locked_versions(&lock, name),
@@ -178,8 +183,20 @@ fn the_reported_releases_are_the_ones_the_lock_file_pins() {
     }
     // ...and the keys are exactly the formats `decode.format` takes.
     let keys: Vec<&String> = reported["decoders"].as_object().expect("a map").keys().collect();
-    assert_eq!(keys, ["jpeg", "png"]);
-    assert_eq!(info(&[])["image_formats"], serde_json::json!(["jpeg", "png"]));
+    let formats: Vec<&str> = built_decoders().iter().map(|&(format, _)| format).collect();
+    assert_eq!(keys, formats);
+    assert_eq!(info(&[])["image_formats"], serde_json::json!(formats));
+}
+
+/// Each image format this build decodes, in `info`'s order, with its decoder: GIF only with the
+/// `gif` feature, and then never `null` when absent.
+fn built_decoders() -> Vec<(&'static str, &'static str)> {
+    let decoders = legit_hasher::DECODERS;
+    let mut built = Vec::new();
+    #[cfg(feature = "gif")]
+    built.push(("gif", decoders.gif));
+    built.extend([("jpeg", decoders.jpeg), ("png", decoders.png)]);
+    built
 }
 
 #[test]
@@ -201,12 +218,17 @@ fn a_runner_built_with_the_0_1_7_fields_still_compiles_and_serializes_its_decode
         (*name, *version, *hashes, *decoder),
         ("legit-hasher", "0.1.7", "0.2.2", "image 0.25.10")
     );
-    // ...and its JSON is 0.1.7's, with `decoders` added after `decoder`.
+    // ...and its JSON is 0.1.7's, with `decoders` added after `decoder`: a GIF entry only in a
+    // build that decodes GIF.
+    let gif = if cfg!(feature = "gif") {
+        r#""gif":"gif 0.14.2","#
+    } else {
+        ""
+    };
     assert_eq!(
         serde_json::to_string(&runner).expect("JSON"),
-        concat!(
-            r#"{"name":"legit-hasher","version":"0.1.7","hashes":"0.2.2","decoder":"image 0.25.10","#,
-            r#""decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}}"#
+        format!(
+            r#"{{"name":"legit-hasher","version":"0.1.7","hashes":"0.2.2","decoder":"image 0.25.10","decoders":{{{gif}"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}}}}"#
         )
     );
     // A reader that knows only 0.1.7's keys reads a result as before.
@@ -225,7 +247,7 @@ fn a_runner_built_with_the_0_1_7_fields_still_compiles_and_serializes_its_decode
             read.hashes.as_str(),
             read.decoder.as_str()
         ),
-        ("legit-hasher", env!("CARGO_PKG_VERSION"), "0.2.2", "image 0.25.10")
+        ("legit-hasher", env!("CARGO_PKG_VERSION"), "0.2.3", "image 0.25.10")
     );
 }
 

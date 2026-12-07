@@ -13,7 +13,7 @@ use legit_hashes::{
 use sha1::{Digest, Sha1};
 
 use crate::definition::{Definition, Input, Plan, Tokens};
-use crate::inspect::{DECODED_FORMATS, Inspection, inspect};
+use crate::inspect::{DECODED_FORMATS, Inspection, decoded_formats, inspect};
 use crate::orient::{moves_pixels, reorient};
 use crate::request::{Entry, Orientation, Request, Source};
 use crate::{DecodeFacts, DefinitionError, HashOutcome, Outcome, RequestError, SourceFacts, Timings};
@@ -267,9 +267,15 @@ fn hash_image(request: &Request, bytes: &[u8], settings: Settings, read_us: Opti
                 format!(
                     "unsupported format: {}; the runner decodes {}",
                     inspection.format,
-                    DECODED_FORMATS.join(" and ")
+                    decoded_formats()
                 ),
             );
+        }
+        // A GIF reaches no decoder until this runner's own walk has followed it to its first image
+        // and every limit is checked from what the walk found. The walk stopping short is an
+        // error here, before anything else reads the file...
+        if inspection.format == "gif" && inspection.frame_size.is_none() {
+            return fail(RequestError::DecodeFailed, GIF_UNFOLLOWED.to_owned());
         }
         if let Some(message) =
             over_limits(&inspection, settings).or_else(|| over_decoders_size(bytes, &inspection, settings))
@@ -331,7 +337,9 @@ fn hash_image(request: &Request, bytes: &[u8], settings: Settings, read_us: Opti
 }
 
 /// The reason to refuse an image from its header alone, before any pixel is decoded. With
-/// `max_pixels` set, an image whose header gives no size is refused too.
+/// `max_pixels` set, an image whose header gives no size is refused too, and so is a GIF whose
+/// first frame has more pixels than its screen allows or whose metadata the decoder would keep
+/// past [`MAX_METADATA_BYTES`].
 fn over_limits(inspection: &Inspection, settings: Settings) -> Option<String> {
     let Some((width, height)) = inspection.size else {
         return settings.max_pixels.map(|most| {
@@ -344,26 +352,50 @@ fn over_limits(inspection: &Inspection, settings: Settings) -> Option<String> {
         ));
     }
     let pixels = u64::from(width) * u64::from(height);
-    if let Some(bytes) = inspection.bytes_per_pixel.map(|each| pixels * each)
+    if let Some(bytes) = inspection
+        .decoder_bytes
+        .or_else(|| inspection.bytes_per_pixel.map(|each| pixels * each))
         && bytes > DECODE_MAX_ALLOC
     {
         return Some(format!(
             "the image is `{width}x{height}`, `{bytes}` bytes decoded; the decoder may allocate at most `{DECODE_MAX_ALLOC}`"
         ));
     }
-    match settings.max_pixels {
-        Some(most) if pixels > most => Some(format!(
+    let most = settings.max_pixels?;
+    if pixels > most {
+        return Some(format!(
             "the image is `{width}x{height}`, `{pixels}` pixels; `--max-pixels` allows `{most}`"
-        )),
-        _ => None,
+        ));
     }
+    // A GIF's first frame is decoded at its own size before it's cut to the screen...
+    if let Some((frame_width, frame_height)) = inspection.frame_size
+        && u64::from(frame_width) * u64::from(frame_height) > most
+    {
+        return Some(format!(
+            "the image's first frame is `{frame_width}x{frame_height}`, `{}` pixels; `--max-pixels` allows `{most}`",
+            u64::from(frame_width) * u64::from(frame_height)
+        ));
+    }
+    (inspection.metadata_bytes > MAX_METADATA_BYTES).then(|| {
+        format!(
+            "the decoder would allocate `{}` bytes for the metadata it keeps; with `--max-pixels` set it may allocate `{MAX_METADATA_BYTES}`",
+            inspection.metadata_bytes
+        )
+    })
 }
+
+/// The `decode_failed` message for a GIF whose structure the runner can't follow to its first
+/// image: it ends inside a block or an extension, or holds one the GIF decoder refuses.
+const GIF_UNFOLLOWED: &str = "the GIF can't be followed to its first image: it ends, or holds a block the decoder refuses, before one; it isn't decoded";
 
 /// With `--max-pixels` set, the most bytes the decoder is allowed for an image's metadata while
 /// its size is read, 16 MiB: chiefly a PNG's compressed ICC profile, which it inflates. A PNG whose
 /// profile doesn't inflate within it, or not at all, is refused as `too_large` before it's decoded,
 /// since the decoder would inflate it again within its own, larger limit. A JPEG's metadata is at
-/// most the file. Without `--max-pixels` the size isn't read first, and the decoder's own limit,
+/// most the file. What the GIF decoder allocates for the ICC profile and XMP blocks it keeps, up to
+/// twice their bytes, is counted from the file's structure and refused past this before the
+/// decoder sees them. Without
+/// `--max-pixels` the size isn't read first, and the decoder's own limit,
 /// [`DECODE_MAX_ALLOC`], holds its metadata as it does its pixels.
 ///
 /// It is the decoder's allowance, not a ceiling on what reading the size costs in all: to tell
@@ -383,6 +415,11 @@ fn over_decoders_size(bytes: &[u8], inspection: &Inspection, settings: Settings)
     use image::ImageDecoder;
 
     let most = settings.max_pixels?;
+    // ...and a GIF's walk has read its size, its first frame and its metadata already, from the
+    // same structure the decoder follows; no preliminary decoder is made for one.
+    if inspection.format == "gif" {
+        return None;
+    }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;

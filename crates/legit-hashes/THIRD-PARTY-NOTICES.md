@@ -109,3 +109,17 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
+
+## The `gif` feature's dependencies
+
+No code of these crates is copied into this one; they are dependencies that the `gif` feature
+adds to a build, each under its own licence, listed here so a distributor knows what the feature
+brings in. With `image` 0.25.10 they are, as `Cargo.lock` pins them:
+
+| Crate | Version | Licence | Role |
+|---|---|---|---|
+| [`gif`](https://github.com/image-rs/image-gif) | 0.14.2 | MIT or Apache-2.0 | The GIF decoder `image` uses |
+| [`weezl`](https://github.com/image-rs/weezl) | 0.1.12 | MIT or Apache-2.0 | Its LZW decoder |
+| [`color_quant`](https://github.com/image-rs/color_quant) | 1.1.0 | MIT | Colour quantisation for `image`'s GIF encoder, which `image`'s `gif` feature turns on with the decoder; this crate doesn't encode |
+
+All three are pure Rust and compile no C.

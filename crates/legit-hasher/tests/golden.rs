@@ -206,11 +206,38 @@ fn the_golden_requests_give_the_committed_results_byte_for_byte() {
     let output = support::run(&["run", "--jobs", "2"], &committed);
     assert_eq!(output.status.code(), Some(1), "some golden requests fail on purpose");
     let expected = read("expected.jsonl");
+    #[cfg(not(feature = "gif"))]
     assert!(
         output.stdout == expected,
         "the results differ from expected.jsonl:\n{}",
         String::from_utf8_lossy(&output.stdout)
     );
+    // A build that decodes GIF gives the same results but for the GIF itself and the decoder it
+    // names...
+    #[cfg(feature = "gif")]
+    {
+        let without_gif = |lines: &[u8]| -> Vec<Value> {
+            json_lines(lines)
+                .into_iter()
+                .filter(|result| result["id"] != "gif")
+                .map(|mut result| {
+                    if let Some(decoders) = result["runner"]["decoders"].as_object_mut() {
+                        decoders.remove("gif");
+                    }
+                    if let Some(error) = result["error"].as_str() {
+                        let listed = error.replace("decodes gif, jpeg and png", "decodes jpeg and png");
+                        result["error"] = Value::String(listed);
+                    }
+                    result
+                })
+                .collect()
+        };
+        assert_eq!(without_gif(&output.stdout), without_gif(&expected));
+        let results = json_lines(&output.stdout);
+        let gif = results.iter().find(|result| result["id"] == "gif").expect("a result");
+        assert_eq!(gif["decode"]["format"], "gif", "{gif}");
+        assert_eq!(gif["runner"]["decoders"]["gif"], legit_hasher::DECODERS.gif);
+    }
 }
 
 #[test]
@@ -254,12 +281,15 @@ fn unsupported_formats_are_named_in_the_error() {
             .find(|result| result["id"] == id)
             .unwrap_or_else(|| panic!("{id} has a result"))
     };
-    for (id, format) in [
-        ("gif", "gif"),
+    #[cfg(not(feature = "gif"))]
+    let gif = [("gif", "gif")];
+    #[cfg(feature = "gif")]
+    let gif = [];
+    for (id, format) in gif.into_iter().chain([
         ("webp", "webp"),
         ("html-saved-as-jpeg", "html"),
         ("empty-file", "empty"),
-    ] {
+    ]) {
         let result = by_id(id);
         assert_eq!(result["error_type"], "decode_failed", "{id}");
         assert_eq!(result["detected_format"], format, "{id}");

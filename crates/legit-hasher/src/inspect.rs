@@ -10,8 +10,16 @@ pub(crate) struct Inspection {
     pub size: Option<(u32, u32)>,
     /// Bytes a decoded pixel takes in the decoder, as far as the header says.
     pub bytes_per_pixel: Option<u64>,
-    /// How many frames the file holds: 1, or an animated PNG's frame count.
+    /// How many frames the file holds: 1, an animated PNG's frame count, or a GIF's images.
     pub frames: Option<u32>,
+    /// What the decoder allocates for the image, when the structure says more than the size and
+    /// the bytes a pixel do: a GIF's screen, first frame, colour indices and kept metadata.
+    pub decoder_bytes: Option<u64>,
+    /// The first frame's own width and height, when it can differ from the image's: a GIF's.
+    pub frame_size: Option<(u32, u32)>,
+    /// The bytes the decoder may allocate for metadata it keeps while it reads the header: twice a
+    /// GIF's ICC profile and XMP blocks before its first image, for a buffer that grows by doubling.
+    pub metadata_bytes: u64,
     /// The EXIF orientation tag, when the file carries one.
     pub orientation: Option<u16>,
     /// Whether the file stops before its end marker: `None` when the structure can't be followed.
@@ -21,7 +29,21 @@ pub(crate) struct Inspection {
 }
 
 /// The formats the runner decodes, in the order `info` lists them.
+#[cfg(not(feature = "gif"))]
 pub(crate) const DECODED_FORMATS: [&str; 2] = ["jpeg", "png"];
+
+/// The formats the runner decodes, in the order `info` lists them.
+#[cfg(feature = "gif")]
+pub(crate) const DECODED_FORMATS: [&str; 3] = ["gif", "jpeg", "png"];
+
+/// [`DECODED_FORMATS`] as an error message lists them: `jpeg and png`, `gif, jpeg and png`.
+pub(crate) fn decoded_formats() -> String {
+    match DECODED_FORMATS.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
 
 /// Read the facts from `bytes`. Never fails: what can't be read stays `None`.
 pub(crate) fn inspect(bytes: &[u8]) -> Inspection {
@@ -30,6 +52,9 @@ pub(crate) fn inspect(bytes: &[u8]) -> Inspection {
         size: None,
         bytes_per_pixel: None,
         frames: None,
+        decoder_bytes: None,
+        frame_size: None,
+        metadata_bytes: 0,
         orientation: None,
         truncated: None,
         icc_profile: false,
@@ -37,6 +62,7 @@ pub(crate) fn inspect(bytes: &[u8]) -> Inspection {
     match inspection.format {
         "jpeg" => walk_jpeg(bytes, &mut inspection),
         "png" => walk_png(bytes, &mut inspection),
+        "gif" => walk_gif(bytes, &mut inspection),
         _ => {}
     }
     inspection
@@ -239,6 +265,128 @@ fn walk_png(bytes: &[u8], inspection: &mut Inspection) {
     };
 }
 
+/// An application extension's identifiers for an ICC profile and for XMP, which the GIF decoder
+/// keeps a copy of while it reads the header.
+const GIF_KEPT: [&[u8]; 2] = [b"ICCRGBG1012", b"XMP DataXMP"];
+
+/// Follow a GIF's blocks from its screen descriptor to the trailer, counting its images without
+/// decoding them and reading what its first one costs the decoder. Each step moves forward through
+/// `bytes`, so a hostile count costs no more than the file's own length.
+fn walk_gif(bytes: &[u8], inspection: &mut Inspection) {
+    let u16_le = |at: usize| -> Option<u32> {
+        Some(u32::from(u16::from_le_bytes(
+            bytes.get(at..at.checked_add(2)?)?.try_into().ok()?,
+        )))
+    };
+    let (Some(width), Some(height), Some(&flags)) = (u16_le(6), u16_le(8), bytes.get(10)) else {
+        inspection.truncated = Some(true);
+        return;
+    };
+    inspection.size = Some((width, height));
+    inspection.bytes_per_pixel = Some(4);
+    let mut at = 13 + if flags & 0x80 == 0 { 0 } else { 3 << ((flags & 7) + 1) };
+    let mut frames = 0u32;
+    inspection.truncated = loop {
+        let Some(&block) = bytes.get(at) else {
+            break Some(true);
+        };
+        match block {
+            0x21 => {
+                let Some(&label) = bytes.get(at + 1) else {
+                    break Some(true);
+                };
+                // The decoder refuses any extension but plain text, control, comment and application.
+                if !matches!(label, 0x01 | 0xF9 | 0xFE | 0xFF) {
+                    break None;
+                }
+                let mut kept = false;
+                let mut first = true;
+                let mut metadata = 0;
+                let next = gif_sub_blocks(bytes, at + 2, |data| {
+                    if label == 0xFF && first {
+                        kept = GIF_KEPT.contains(&data);
+                    } else if kept {
+                        metadata += 2 * (1 + data.len() as u64);
+                    }
+                    first = false;
+                });
+                // Counted even when the file ends inside the extension: the decoder keeps what it
+                // read of it before it finds the end...
+                if frames == 0 {
+                    inspection.metadata_bytes += metadata;
+                }
+                let Some(next) = next else {
+                    break Some(true);
+                };
+                at = next;
+            }
+            0x2C => {
+                let (Some(left), Some(top), Some(frame_width), Some(frame_height), Some(&flags)) = (
+                    u16_le(at + 1),
+                    u16_le(at + 3),
+                    u16_le(at + 5),
+                    u16_le(at + 7),
+                    bytes.get(at + 9),
+                ) else {
+                    break Some(true);
+                };
+                if frames == 0 {
+                    inspection.frame_size = Some((frame_width, frame_height));
+                    inspection.decoder_bytes = Some(gif_decoder_bytes(
+                        (width, height),
+                        (left, top),
+                        (frame_width, frame_height),
+                        inspection.metadata_bytes,
+                    ));
+                }
+                frames = frames.saturating_add(1);
+                // The local colour table, the LZW code size, then the image data's sub-blocks...
+                at += 10 + if flags & 0x80 == 0 { 0 } else { 3 << ((flags & 7) + 1) } + 1;
+                let Some(next) = gif_sub_blocks(bytes, at, |_| {}) else {
+                    break Some(true);
+                };
+                at = next;
+            }
+            0x3B => break Some(false),
+            _ => break None,
+        }
+    };
+    inspection.frames = Some(frames);
+}
+
+/// Skip the sub-blocks starting at `at`, handing each one's data to `each`, and return the position
+/// after the terminator, or `None` when the bytes run out first. A sub-block the bytes cut short is
+/// handed over as far as it goes.
+fn gif_sub_blocks(bytes: &[u8], mut at: usize, mut each: impl FnMut(&[u8])) -> Option<usize> {
+    loop {
+        let length = usize::from(*bytes.get(at)?);
+        at += 1;
+        if length == 0 {
+            return Some(at);
+        }
+        let end = (at + length).min(bytes.len());
+        each(&bytes[at.min(end)..end]);
+        if end < at + length {
+            return None;
+        }
+        at += length;
+    }
+}
+
+/// What `legit-hashes` holds a GIF's first frame to: the screen at four bytes a pixel, the frame
+/// at four more unless it fills whole rows of the screen, a byte for each of the frame's colour
+/// indices, what the decoder allocates for the metadata it keeps, and 64 KiB for the decoder's own
+/// read buffer and LZW tables.
+fn gif_decoder_bytes(screen: (u32, u32), offset: (u32, u32), frame: (u32, u32), metadata: u64) -> u64 {
+    let pixels = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
+    let in_place =
+        offset.0 == 0 && frame.0 == screen.0 && u64::from(offset.1) + u64::from(frame.1) <= u64::from(screen.1);
+    pixels(screen) * 4 + if in_place { 0 } else { pixels(frame) * 4 } + pixels(frame) + metadata + GIF_DECODER_BUFFERS
+}
+
+/// What `legit-hashes` allows the GIF decoder for its own read buffer and LZW tables.
+const GIF_DECODER_BUFFERS: u64 = 64 * 1024;
+
 /// The orientation tag (`0x0112`) of the first image directory of a TIFF-structured EXIF block.
 fn exif_orientation(tiff: &[u8]) -> Option<u16> {
     let little = match tiff.get(..4)? {
@@ -271,9 +419,81 @@ fn exif_orientation(tiff: &[u8]) -> Option<u16> {
     })
 }
 
+/// The GIFs of the runner's GIF tests, to compare this walk with the library's.
+#[cfg(all(test, feature = "gif"))]
+#[path = "../tests/support/gif_files.rs"]
+mod gif_files;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The runner walks a GIF itself, beside `legit-hashes`' own walk, because the library exposes
+    /// no structure: the runner also counts every frame, finds the trailer, and needs the first
+    /// frame's size and the kept metadata for `--max-pixels` before anything is decoded. The two
+    /// walks must agree on every file: where the library's stops short, the runner's must not
+    /// have reached a first image, and where the library refuses a GIF over its limit, the runner
+    /// must have counted the same bytes.
+    #[cfg(feature = "gif")]
+    #[test]
+    fn the_runners_gif_walk_agrees_with_the_librarys() {
+        use legit_hashes::{DECODE_MAX_ALLOC, DECODE_MAX_DIMENSION, Error, decode_rgba_v1};
+
+        let files: Vec<(String, Vec<u8>)> = super::gif_files::variants()
+            .into_iter()
+            .chain(super::gif_files::oversized())
+            .collect();
+        let (mut over, mut over_side) = (0, 0);
+        for (name, file) in &files {
+            let inspection = inspect(file);
+            // A cut before the signature ends is no GIF to either...
+            if inspection.format != "gif" {
+                assert!(file.len() < 6, "{name}");
+                continue;
+            }
+            let reached = inspection.frame_size.is_some();
+            let message = match decode_rgba_v1(file) {
+                Ok(_) => String::new(),
+                Err(Error::Decode(message)) => message,
+                Err(other) => panic!("{name}: {other}"),
+            };
+            let stopped_short = [
+                "the GIF ends before",
+                "the GIF holds no image",
+                "the GIF has an unknown",
+            ]
+            .iter()
+            .any(|start| message.starts_with(start));
+            assert_eq!(reached, !stopped_short, "{name}: {message}");
+            // The runner refuses a screen side past the limit from its walk; so must the library.
+            let side = message.contains("pixels a side");
+            assert_eq!(
+                side,
+                reached
+                    && inspection
+                        .size
+                        .is_some_and(|(width, height)| width.max(height) > DECODE_MAX_DIMENSION),
+                "{name}: {message}"
+            );
+            over_side += usize::from(side);
+            if let Some(needed) = message
+                .split_once("needs `")
+                .and_then(|(_, rest)| rest.split_once('`'))
+                .map(|(number, _)| number.parse::<u64>().expect("a number"))
+            {
+                assert_eq!(inspection.decoder_bytes, Some(needed), "{name}");
+                assert!(needed > DECODE_MAX_ALLOC, "{name}");
+                over += 1;
+            } else if reached && !message.contains("no pixels") {
+                assert!(
+                    inspection.decoder_bytes.is_some_and(|bytes| bytes <= DECODE_MAX_ALLOC),
+                    "{name}"
+                );
+            }
+        }
+        assert!(over >= 3, "{over} files over the limit");
+        assert!(over_side >= 2, "{over_side} files over the side limit");
+    }
 
     fn exif(little: bool, orientation: u16) -> Vec<u8> {
         let mut tiff = Vec::new();
@@ -317,6 +537,41 @@ mod tests {
         assert_eq!(sniff(b"\xEF\xBB\xBF  <!DOCTYPE html><title>404</title>"), "html");
         assert_eq!(sniff(b"<?xml version=\"1.0\"?><svg xmlns=\"\">"), "svg");
         assert_eq!(sniff(b"\x01\x02\x03"), "unknown");
+    }
+
+    #[test]
+    fn a_gif_walk_counts_its_images_and_reads_the_first_ones_cost() {
+        // A 6 x 4 screen with a two-colour table, an ICC profile of 3 bytes, then two images: a
+        // 2 x 2 one at (1, 1) and a whole-screen one with a local table, then the trailer...
+        let mut gif = b"GIF89a\x06\0\x04\0\x80\0\0\0\0\0\xFF\xFF\xFF".to_vec();
+        gif.extend_from_slice(b"\x21\xFF\x0BICCRGBG1012\x03abc\0");
+        gif.extend_from_slice(b"\x21\xF9\x04\x01\0\0\0\0");
+        gif.extend_from_slice(b",\x01\0\x01\0\x02\0\x02\0\0\x02\x02\x44\x01\0");
+        gif.extend_from_slice(b",\0\0\0\0\x06\0\x04\0\x80\0\0\0\x01\x02\x03\x02\x01\x00\0");
+        gif.push(0x3B);
+        let whole = inspect(&gif);
+        assert_eq!(whole.format, "gif");
+        assert_eq!(whole.size, Some((6, 4)));
+        assert_eq!(whole.frames, Some(2));
+        assert_eq!(whole.truncated, Some(false));
+        assert_eq!(whole.frame_size, Some((2, 2)));
+        assert_eq!(whole.metadata_bytes, 2 * 4);
+        // The screen as RGBA, the frame as RGBA and as indices, and the profile's buffer...
+        assert_eq!(
+            whole.decoder_bytes,
+            Some(6 * 4 * 4 + 4 * 4 + 4 + 2 * 4 + GIF_DECODER_BUFFERS)
+        );
+        assert_eq!(whole.orientation, None);
+        for cut in 19..gif.len() {
+            assert_eq!(inspect(&gif[..cut]).truncated, Some(true), "cut at {cut}");
+        }
+        // A file cut inside its profile still counts what the decoder would have kept of it.
+        assert_eq!(inspect(&gif[..36]).metadata_bytes, 2 * (1 + 2));
+        assert_eq!(inspect(&gif[..37]).metadata_bytes, 2 * (1 + 3));
+        let mut unknown = gif.clone();
+        unknown[19] = 0x99;
+        assert_eq!(inspect(&unknown).truncated, None);
+        assert_eq!(inspect(b"GIF89a\x01").truncated, Some(true));
     }
 
     #[test]
