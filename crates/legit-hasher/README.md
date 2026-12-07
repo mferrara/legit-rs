@@ -2,8 +2,8 @@
 
 One implementation of the [`legit-hashes`](https://crates.io/crates/legit-hashes) definitions for
 callers in any language. Write requests as JSON lines to `legit-hasher run` and read one JSON line
-of results for each: PDQ, blockhash and the 64-bit image hashes of PNG and JPEG files, SimHash and
-MinHash of text, with the index keys to store beside them. An application in PHP, Python or
+of results for each: PDQ, blockhash and the 64-bit image hashes of PNG and JPEG files (and GIF
+files, built with the `gif` feature), SimHash and MinHash of text, with the index keys to store beside them. An application in PHP, Python or
 anything else gets the same bits a Rust program does, without a port, and can hand all its hashing
 to a larger machine. Batches of millions run on every core with flat memory, and resume where they
 stopped. `legit-hasher distance` compares stored hashes, and `legit-hasher info` reports the
@@ -33,6 +33,19 @@ with `rustls` to fetch images by URL, `tracing-subscriber` for its log lines and
 a clean stop. The `rustls` crypto provider, `ring`, compiles C and assembly; the batch tool, without
 the feature, has none of these.
 
+To hash GIF files too, turn on the `gif` feature, alone or with `serve`:
+
+```sh
+cargo install --locked legit-hasher --features gif
+cargo install --locked legit-hasher --features serve,gif
+```
+
+It turns on `legit-hashes`' `gif` feature, which adds the `image` crate's GIF decoder, `gif`
+0.14.2, with `weezl` 0.1.12 and `color_quant` 1.1.0: pure Rust, MIT or Apache-2.0. The first frame
+of a GIF is hashed ([Images](#images)). A build without the feature answers a GIF exactly as every
+release before it did, a `decode_failed` result with `detected_format: "gif"`, and its results and
+`info` are unchanged byte for byte. WebP isn't decoded in any build.
+
 ## Security
 
 `run` reads the files and texts its caller hands it. `serve` takes tasks from a Redis stream, and
@@ -58,6 +71,26 @@ defaults are closed and its limits are set:
 [Sizing a worker](#sizing-a-worker) what the limits mean for memory. Who may write tasks at all is
 a matter for the Redis server's access rules.
 
+Whoever supplies an image file, to `run` or to `serve`, controls its bytes. What a hostile file
+can and can't do:
+
+- **It can't make the decoder allocate past its limits.** Every limit `info` states is applied
+  from the file's header before any pixel is decoded: its length, its sides, the decoder's 256 MiB
+  and, when set, `--max-pixels`. For a GIF the header walk also reads the first frame, so a frame
+  larger than its screen, at a huge offset, or with megabytes of ICC profile before it is held to
+  the same bounds (with `--max-pixels`, the frame's own pixels and the metadata the decoder keeps
+  are held too). No GIF byte reaches the decoder until that walk has followed the file to its
+  first image: a GIF that ends, or holds a block the decoder refuses, before one is
+  `decode_failed` at once. A GIF of 10,000 frames costs what its first frame does to decode, and
+  counting its frames costs one pass over the file.
+- **It gets an error result, not a crash**: damaged, cut and malformed files are `decode_failed`
+  or `too_large` results. The runner is built never to panic on any input; a panic would be a bug,
+  and is the one request's `internal` result.
+- **It can make a worker use memory up to `limits.worker_peak_bytes`**, which is why `serve` has a
+  `--max-pixels` of 50 million, and **it can hash to any value it likes**: a hash says what an
+  image looks like, not who made it. A GIF's transparent areas hash as the colours stored there,
+  which a viewer doesn't show.
+
 ## Quick start
 
 ```sh
@@ -66,7 +99,7 @@ echo '{"id": "cat", "path": "cat.jpg", "options": {"format": 1, "definitions": [
 ```
 
 ```json
-{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.8","hashes":"0.2.2","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
+{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.9","hashes":"0.2.3","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
 ```
 
 Store each `value` as it is: it names its definition and parses back with `legit-hashes`. (Long
@@ -134,11 +167,24 @@ which to choose, and explains chunk and band keys in full.
 
 ### Images
 
-The runner decodes **PNG and JPEG**, telling them apart by their bytes, not the file name. Every
-other file is a `decode_failed` result whose message names the format read from its first bytes,
-such as `unsupported format: gif`, and whose `detected_format` holds it alone, so you can count
-failures by format. Named formats: `gif`, `webp`, `avif`, `heic`, `heif`, `jxl`, `bmp`, `tiff`,
+The runner decodes **PNG and JPEG**, and **GIF** in a build with the `gif` feature, telling them
+apart by their bytes, not the file name. Every other file is a `decode_failed` result whose message
+names the format read from its first bytes, such as `unsupported format: gif`, and whose
+`detected_format` holds it alone, so you can count failures by format. Named formats: `gif`, `webp`, `avif`, `heic`, `heif`, `jxl`, `bmp`, `tiff`,
 `ico`, `pdf`, `psd`, `isobmff`, `html`, `svg`, `xml`, `json`, `empty` and otherwise `unknown`.
+
+Of an animated PNG or GIF only the first frame is hashed, as a viewer shows it before any time has
+passed. For a GIF that is the logical screen with the first frame drawn at its offset; what the
+frame doesn't cover is transparent black, and the background colour the file names is ignored.
+`decode.frames` counts the file's frames from its structure, without decoding them.
+`legit-hashes`' `decode_rgba_v1` gives the rules in full. A GIF carries no EXIF orientation, so
+`orientation: "apply"` leaves it as it is.
+
+A result for an animated GIF of three frames, from a build with the `gif` feature:
+
+```json
+{"format":1,"id":"loop","line":1,"status":"success","width":48,"height":32,"source":{"bytes":3266,"sha1":"f02f57391813190bffc0e483442f17e723b824ff"},"decode":{"format":"gif","frames":3,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.9","hashes":"0.2.3","decoder":"image 0.25.10","decoders":{"gif":"gif 0.14.2","jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"pdq-v1","value":"pdq-v1:59cfa56052afa56052afa5300ffaf0350feaf035a3601bca5a9f50355a9f7035","quality":100},{"id":"perceptual-v1","value":"perceptual-v1:d4567c567ca90356"}]}
+```
 
 One decode serves every image definition in a request. With `pdq-v1` or `blockhash-v1` the file is
 decoded to RGBA and the luma for the others is converted from it; with only the 64-bit image hashes
@@ -165,7 +211,7 @@ One JSON object per line, one per non-blank request line, with its fields in thi
 | `detected_format` | on error, when the bytes were read | The format from the first bytes, such as `gif`. |
 | `width`, `height` | image decoded | The size of the pixels hashed: after orientation, if applied. |
 | `source` | image read | `bytes`, the source's byte length, and `sha1`, its SHA-1 as 40 hex digits: proof of which bytes were hashed. An identity check, not a security measure. |
-| `decode` | image decoded | `format` (`jpeg` or `png`), `frames` (how many the file holds; the first is hashed), `orientation_tag` (the EXIF tag, or `null`), `orientation_applied`, and `truncated` (below). |
+| `decode` | image decoded | `format` (`jpeg` or `png`, or `gif` in a build with the `gif` feature), `frames` (how many the file holds, counted from its structure; the first is hashed), `orientation_tag` (the EXIF tag, or `null`), `orientation_applied`, and `truncated` (below). |
 | `runner` | always | `name`, `version`, `hashes`, `decoder` and `decoders`, so every stored hash can record what made it; below. |
 | `hashes` | on success | One entry per requested definition, in request order. |
 | `timings` | with `--timings`, once a request was read | `read_us`, `decode_us` and `total_us`, in microseconds. |
@@ -177,9 +223,10 @@ One JSON object per line, one per non-blank request line, with its fields in thi
 - `decoder`: the `image` crate the runner decodes through, such as `image 0.25.10`. It reads the
   bytes and hands each format to a decoder of its own; it doesn't turn them into pixels itself.
 - `decoders`: the code that does, for each format, keyed by the values `decode.format` takes:
-  `{"jpeg": "zune-jpeg 0.5.15", "png": "png 0.18.1"}`. `runner.decoders[decode.format]` is the
-  decoder of that result's image. A PNG decodes to the same pixels under any correct decoder, so
-  only the `jpeg` entry's release can move a hash: a JPEG decoder may round differently, or
+  `{"jpeg": "zune-jpeg 0.5.15", "png": "png 0.18.1"}`, and in a build with the `gif` feature
+  `"gif": "gif 0.14.2"` first; a format the build doesn't decode has no entry, never `null`.
+  `runner.decoders[decode.format]` is the decoder of that result's image. A PNG or a GIF decodes
+  to the same pixels under any correct decoder, so only the `jpeg` entry's release can move a hash: a JPEG decoder may round differently, or
   decode a file it read wrongly before. Store it beside a JPEG's hashes.
 
 `runner` is the same in every result of one program, text results and errors included. Its
@@ -213,7 +260,7 @@ Each entry of `hashes` is one of:
 A complete error line:
 
 ```json
-{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.8","hashes":"0.2.2","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}}}
+{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.9","hashes":"0.2.3","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}}}
 ```
 
 ### Damaged files
@@ -230,6 +277,9 @@ its format says it should:
   detected.
 - **PNG**: the runner follows the chunks to `IEND`. A cut PNG is refused by the decoder as
   `decode_failed`, so a successful PNG is `false` unless only its end chunk is missing.
+- **GIF**: the runner follows the blocks to the trailer, `;`. A GIF cut inside its first frame is
+  `decode_failed`; one cut after it still hashes that frame, with `truncated: true` and the frames
+  counted up to the cut. `null` when a block isn't one the GIF decoder accepts.
 
 A truncated file is still hashed and still a `success`: the flag is information. To keep damaged
 files out of an index, check it.
@@ -348,7 +398,7 @@ go on.
 ```json
 {
   "format": 1,
-  "runner": {"name": "legit-hasher", "version": "0.1.8", "hashes": "0.2.2", "decoder": "image 0.25.10",
+  "runner": {"name": "legit-hasher", "version": "0.1.9", "hashes": "0.2.3", "decoder": "image 0.25.10",
              "decoders": {"jpeg": "zune-jpeg 0.5.15", "png": "png 0.18.1"}},
   "definitions": [
     {"id": "pdq-v1", "input": "rgba", "bits": 256, "returns": ["value", "quality", "chunk_keys"], "parameters": ["chunk_keys"]},
@@ -366,6 +416,9 @@ go on.
 ```
 
 - `format` is the request and result format this runner speaks. Check it before sending work.
+- `image_formats` lists the formats this build decodes, and `runner.decoders` their decoders: in
+  a build with the `gif` feature, `["gif", "jpeg", "png"]` and `"gif": "gif 0.14.2"` besides the
+  two above.
 - `definitions` lists every definition offered, with what it reads, its width, what it returns and
   its parameters.
 - `limits` are those requests are held to; `--max-line-bytes`, `--max-pixels` and
@@ -412,6 +465,14 @@ where a header later in the file says otherwise; a PNG whose ICC profile doesn't
 16 MiB while that size is read; and an image whose header gives no size the runner can read,
 rather than decode it blind. After decoding it checks the decoded size again. `run` has no `--max-pixels` by default;
 `serve` has 50 million.
+
+A GIF costs the same: 13 bytes a pixel of its screen at the peak, the file aside, measured on a
+23-megapixel GIF and on a PNG of the same pixels, so 14 bytes a pixel holds for it. Decoding it
+takes four bytes a pixel of the screen and five of the first frame (one where the frame fills
+whole rows of the screen), twice any ICC profile or XMP block before the frame, which the
+decoder keeps, and 64 KiB for the decoder's own buffers; the runner counts all of it from the file before decoding, refuses past 256 MiB as
+`too_large`, and with `--max-pixels N` also refuses a first frame of more than `N` pixels and
+metadata of more than the 16 MiB above, so the bound `info` states holds for GIF as it stands.
 
 Choose `--jobs` so that `jobs × (file + 16 MiB + 14 × the largest image's pixels)` fits in memory,
 and no more than the cores. For camera originals of up to 50 megapixels, with files of up to
@@ -584,7 +645,7 @@ The result is a flat map: `task_id` `app_1`, `status` `success`, the echoed `mod
 `model_id`, `task_name` and `model_name`, `worker_id`, `processing_ms`, and `result`:
 
 ```json
-{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.8","hashes":"0.2.2","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
+{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.9","hashes":"0.2.3","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
 ```
 
 `legit-streams`' `producer` example sends tasks of this kind from Rust too.
@@ -939,7 +1000,7 @@ read, such as a metrics agent or a status page, without parsing the log. Without
 is written.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.8","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":10886,"waiting_exact":false,"pending":64,"length":10950}}
+{"format":1,"program":"legit-hasher","version":"0.1.9","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":10886,"waiting_exact":false,"pending":64,"length":10950}}
 ```
 
 Every count is since the worker started.
@@ -1047,7 +1108,7 @@ times. The log has no line per task, and gets none. Without the flag nothing is 
 nothing is recorded.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.8","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
+{"format":1,"program":"legit-hasher","version":"0.1.9","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
 ```
 
 | Field | What it is |
@@ -1239,7 +1300,7 @@ the order they are installed. It doesn't repeat what
 The names are examples: the allowed host `images.example.com`, the Redis unit `streams-redis` on
 port 6390, the private address `192.0.2.10`, the events group `legit-hasher-events`. The commands
 are for Debian and Ubuntu, run as root, from the crate's own directory: `cargo install` (below)
-leaves its source in cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hasher-0.1.8/`.
+leaves its source in cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hasher-0.1.9/`.
 `legit-hamming` ships the same two Redis files, and one Redis may serve both kinds of worker.
 
 ### Redis
@@ -1298,7 +1359,7 @@ been written or tested yet.
 ### Installing the program
 
 ```sh
-cargo install --locked legit-hasher --version 0.1.8 --features serve --root /usr/local
+cargo install --locked legit-hasher --version 0.1.9 --features serve --root /usr/local
 ```
 
 Keep the release before it for a rollback: for example, install each release under its own
@@ -1500,7 +1561,19 @@ records each answered task for the second.
 
 ```sh
 cargo test -p legit-hasher
+cargo test -p legit-hasher --features gif
 ```
+
+The first run is the default build, the second adds GIF: the golden results again, the same but
+for the GIF request and the decoder that build names, and GIFs hashed as `legit-hashes` hashes
+them, frames counted, cut files, and hostile files (a frame larger than its screen, a screen over
+the area, 10,000 frames, a large ICC profile, a far offset, a broken structure) answered with the
+right error before decoding. A test of its own binary counts every byte allocated while a GIF with
+an ICC profile, an XMP block, a comment, a local table and two frames, cut at every byte and with
+each length byte changed, goes through the library and the runner with and without
+`--max-pixels`: none holds more than the limits state, and each gives the whole file's pixels or an
+error. A unit test feeds the same files to the runner's GIF walk and the library's and checks that
+they agree.
 
 The tests run the built program. A golden request file covers every definition, the `path`,
 `text` and `base64` sources and every request and definition error code `run` gives but
@@ -1571,6 +1644,16 @@ and user, and takes back only one whose response was read to its end. No test re
 machine.
 
 ## Changes
+
+### 0.1.9
+
+New: the `gif` feature, off by default, which hashes GIF files with `legit-hashes` 0.2.3's `gif`
+feature: the first frame, `decode.format` `gif`, `decode.frames` counted from the file's structure,
+`image_formats` and `runner.decoders` listing it. Every limit `info` states is applied to a GIF from
+its header before decoding, its first frame and kept metadata included; `PEAK_BYTES_PER_PIXEL`
+holds for GIF unchanged. **The default build is unchanged**: a GIF is answered as before, and every
+result and `info` is the same byte for byte but for the two releases `runner` names. Built with
+`legit-hashes` 0.2.3, so `runner.hashes` reads `0.2.3`; no hash changed. The format stays `1`.
 
 ### 0.1.8
 

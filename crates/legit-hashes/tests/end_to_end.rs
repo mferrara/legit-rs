@@ -206,6 +206,18 @@ fn files_that_dont_decode_are_errors() {
     );
 }
 
+/// Without the `gif` feature a GIF is refused as in every release before it, word for word.
+#[cfg(not(feature = "gif"))]
+#[test]
+fn without_the_gif_feature_a_gif_is_the_error_it_always_was() {
+    // A whole, valid 4 × 4 GIF of black pixels, which the `gif` feature decodes...
+    let gif = b"GIF89a\x04\0\x04\0\x80\0\0\0\0\0\xFF\xFF\xFF,\0\0\0\0\x04\0\x04\0\0\x02\x0D\x04\x41\x10\x04\x41\x10\x04\x41\x10\x04\x41\x10\x05\0;";
+    let refused = Error::Decode("The image format Gif is not supported".to_owned());
+    assert_eq!(decode_rgba_v1(gif), Err(refused.clone()));
+    assert_eq!(decode_luma_v1(gif), Err(refused.clone()));
+    assert_eq!(Algorithm::PdqV1.hash_encoded(gif), Err(refused));
+}
+
 #[test]
 fn files_over_the_decoder_limits_are_errors() -> legit_hashes::Result<()> {
     let wide = DECODE_MAX_DIMENSION + 1;

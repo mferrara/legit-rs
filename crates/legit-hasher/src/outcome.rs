@@ -23,8 +23,8 @@ pub enum RequestError {
     /// The source is over a limit `info` states: its byte length, a side, the decoder's memory
     /// or `--max-pixels`.
     TooLarge,
-    /// The bytes aren't a PNG or JPEG image the decoder can read: another format, damaged data or
-    /// no image at all.
+    /// The bytes aren't a PNG or JPEG image the decoder can read (or a GIF, in a build with the
+    /// `gif` feature): another format, damaged data or no image at all.
     DecodeFailed,
     /// The runner failed while handling the request, such as a panic. Report it as a bug.
     Internal,
@@ -99,9 +99,9 @@ pub struct SourceFacts {
 /// How the bytes became pixels.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DecodeFacts {
-    /// The container format: `jpeg` or `png`.
+    /// The container format: `jpeg` or `png`, or `gif` in a build with the `gif` feature.
     pub format: &'static str,
-    /// How many frames the file holds; only the first is hashed.
+    /// How many frames the file holds, counted from its structure; only the first is hashed.
     pub frames: u32,
     /// The EXIF orientation tag, or `None` when the file carries none.
     pub orientation_tag: Option<u16>,
@@ -122,7 +122,7 @@ pub struct Runner {
     pub name: &'static str,
     /// The runner's version.
     pub version: &'static str,
-    /// The exact `legit-hashes` release it was built with, such as `0.2.2`. Definitions never
+    /// The exact `legit-hashes` release it was built with, such as `0.2.3`. Definitions never
     /// change within one, or ever.
     pub hashes: &'static str,
     /// The crate the runner decodes through and its exact release, such as `image 0.25.10`. It
@@ -160,11 +160,15 @@ impl Serialize for Runner {
 /// The code that turns each image format into pixels, with its exact release: a result's
 /// `runner.decoders`, keyed by the values `decode.format` takes.
 ///
-/// A PNG decodes to the same pixels under any correct decoder, so only the JPEG decoder's release
-/// can move a hash.
+/// A PNG or a GIF decodes to the same pixels under any correct decoder, so only the JPEG
+/// decoder's release can move a hash. A format the build doesn't decode has no entry, in the
+/// struct or in the JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[non_exhaustive]
 pub struct Decoders {
+    /// The GIF decoder, such as `gif 0.14.2`, in a build with the `gif` feature.
+    #[cfg(feature = "gif")]
+    pub gif: &'static str,
     /// The JPEG decoder, such as `zune-jpeg 0.5.15`.
     pub jpeg: &'static str,
     /// The PNG decoder, such as `png 0.18.1`.
@@ -176,13 +180,15 @@ pub struct Decoders {
 pub const RUNNER: Runner = Runner {
     name: "legit-hasher",
     version: env!("CARGO_PKG_VERSION"),
-    hashes: "0.2.2",
+    hashes: "0.2.3",
     decoder: "image 0.25.10",
 };
 
 /// The decoder of each format in this build, the releases `Cargo.lock` pins; a test fails when
 /// they differ from it, or when `image` no longer depends on them.
 pub const DECODERS: Decoders = Decoders {
+    #[cfg(feature = "gif")]
+    gif: "gif 0.14.2",
     jpeg: "zune-jpeg 0.5.15",
     png: "png 0.18.1",
 };

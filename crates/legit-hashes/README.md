@@ -17,8 +17,8 @@ It's a plain Rust library with no framework dependency.
 cargo add legit-hashes
 ```
 
-Add `--features image` to hash PNG and JPEG files, and `--features serde` to serialize hashes and
-signatures.
+Add `--features image` to hash PNG and JPEG files, `--features gif` to hash GIF files as well, and
+`--features serde` to serialize hashes and signatures.
 The crate needs Rust 1.99 or newer.
 
 ## Example
@@ -224,10 +224,12 @@ name, and in the string form, such as `perceptual-v1:c3f00f3c99a5a55a`.
 
 Decoding isn't part of a definition: the definitions start from pixels. The two decoders,
 `decode_luma_v1` and `decode_rgba_v1`, are versioned too: how they map greyscale, alpha and 16-bit
-files to pixels is frozen. A PNG decodes to the same
-pixels everywhere, but a JPEG decoder may round differently from another, or from a later version
-of itself, so the hash of a JPEG file can move by a few bits when the `image` crate or the JPEG
-decoder it uses (`zune-jpeg`) changes. A build that uses this crate's lock file, or its own, keeps
+files to pixels is frozen, and with the `gif` feature so is what a GIF gives: its first frame, drawn
+on its screen, with the transparency rules `decode_rgba_v1` documents. A PNG or a GIF decodes to
+the same pixels everywhere, but a JPEG decoder may round differently from another, or from a later
+version of itself, so the hash of a JPEG file can move by a few bits when the `image` crate or the
+JPEG decoder it uses (`zune-jpeg`) changes. Turning on the `gif` feature changes nothing a PNG or
+JPEG gives. A build that uses this crate's lock file, or its own, keeps
 one decoder; a build without a lock file takes the newest compatible one.
 
 ## Finding near matches
@@ -328,7 +330,19 @@ samples: measure on your own data before choosing a threshold.
 - **Decoding.** The `image` feature decodes at most 16,384 pixels a side **and** at most 256 MiB
   of pixels, which for an 8-bit RGB file is about 89 megapixels. A larger image is refused. To
   hash one, decode it yourself and pass the RGB to `LumaBuf::from_rgb8_v1` or the luma to
-  `Luma::new`. GIF and WebP aren't decoded.
+  `Luma::new`.
+- **GIF.** Only with the `gif` feature, and only the first frame: an animation hashes as a viewer
+  shows it before any time has passed, the first frame drawn on the logical screen, the rest of
+  the screen transparent black, the file's background colour ignored. A GIF is held to the same
+  256 MiB before decoding, counted from its structure: four bytes for each pixel of the screen,
+  one for each pixel of the first frame (its colour indices), four more for each unless the frame
+  fills whole rows of the screen, as most frames do, twice any ICC profile or XMP block before it,
+  and 64 KiB for the decoder's own buffers. A GIF whose one frame fills its screen can have about 53 megapixels. Its screen's sides
+  are held to the 16,384 limit from its structure as well, and an ICC profile or XMP block of more
+  than 50,000,000 bytes, which the GIF decoder refuses, is refused before decoding. A frame larger
+  than its screen, or at an offset past it, is cut at the screen's edges.
+- **WebP isn't decoded.** Decode a WebP file yourself and pass the RGB to `LumaBuf::from_rgb8_v1`
+  or the RGBA to `RgbaBuf::new`.
 - **Hashing isn't a validity check.** A truncated JPEG may decode with its missing part filled in
   and hash without an error.
 - **Some multi-scan JPEGs decode wrongly.** With the `image` feature, a sequential (baseline or
@@ -344,7 +358,9 @@ samples: measure on your own data before choosing a threshold.
   pass the RGB to `LumaBuf::from_rgb8_v1`, or re-encode it as an ordinary baseline or progressive
   JPEG first.
 - **Orientation and alpha.** EXIF orientation isn't applied. Every image hash but `blockhash-v1`
-  ignores alpha: a transparent pixel counts as its stored colour, often black. `blockhash-v1`
+  ignores alpha: a transparent pixel counts as its stored colour, often black. In a GIF that is
+  the transparent index's colour in the table, and black where the first frame doesn't cover the
+  screen. `blockhash-v1`
   counts a fully transparent pixel as white and ignores partial transparency. Apply the
   orientation or composite the image first if that matters.
 - **Geometry.** None of the image hashes is built to survive mirroring, crops, added borders or
@@ -412,10 +428,14 @@ samples: measure on your own data before choosing a threshold.
 | Feature | Enables |
 |---|---|
 | `image` | `decode_luma_v1`, `decode_rgba_v1` and `Algorithm::hash_encoded`, which decode PNG and JPEG with the `image` crate. Files are limited to 64 MiB, and images to 16,384 pixels a side **and** to what the decoder can hold in 256 MiB, about 89 megapixels of 8-bit RGB; converting to RGB and luma, or to RGBA, adds at most about 1 GiB more, and hashing with PDQ about 2 GiB more. So a hostile file can't make it allocate without bound. |
+| `gif` | The same three functions read GIF files too, the first frame of an animation, with the `image` crate's `gif` decoder. Turns on `image`; off by default. A GIF is held to the same limits, counted from its structure before decoding (see "Limits"). |
 | `serde` | `Serialize` and `Deserialize` for `Hash`, `Algorithm`, `Signature` and `SignatureAlgorithm`, as their string forms. |
 
 With no features, the dependencies are `siphasher`, and RustCrypto's `sha1` with its default
-features off, for MinHash. Nothing compiles C or downloads anything at build time.
+features off, for MinHash. `gif` adds three crates to a build with `image`, all pure Rust: `gif`
+0.14.2 (MIT or Apache-2.0), its LZW decoder `weezl` 0.1.12 (MIT or Apache-2.0), and `color_quant`
+1.1.0 (MIT), which `image`'s `gif` feature turns on for encoding. Nothing compiles C or downloads
+anything at build time.
 
 ## Credits
 
@@ -553,7 +573,24 @@ keys, and tests check that the two never compare, merge or parse as each other.
 
 ```sh
 cargo test -p legit-hashes
+cargo test -p legit-hashes --features gif
 ```
+
+The second run adds the GIF tests: generated files whose pixels the test works out from the
+numbers they were written from, with their pixels' SHA-256 and every image definition's hash
+committed in `tests/fixtures/gif.json`, each rule of the first frame, and hostile files that are
+refused before decoding or decode within the limit, and, in a binary of its own that counts every
+byte allocated, files whose screen is over the side limit carrying tens of megabytes of metadata,
+which must be refused before the decoder reads any of it. The first run checks that, without the
+feature, a GIF is the same error as before.
+
+## Changes in 0.2.3
+
+New: the `gif` feature, off by default. With it, `decode_luma_v1`, `decode_rgba_v1` and
+`Algorithm::hash_encoded` read GIF files: the first frame on the logical screen, with frozen rules
+for transparency, offsets and what the frame doesn't cover (see `decode_rgba_v1`), held to the
+same limits from the file's structure before decoding. Without the feature nothing changed: no
+definition, output, error or dependency of the build.
 
 ## Changes in 0.2.2
 

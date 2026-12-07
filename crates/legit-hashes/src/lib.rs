@@ -9,7 +9,7 @@
 //!   8-bit greyscale view; [`LumaBuf::from_rgb8_v1`] converts RGB. [`pdq_v1`], Meta's PDQ, and
 //!   [`blockhash_v1`] hash an [`Rgba`] image into 256 bits; [`RgbaBuf::from_rgb8`] makes one from
 //!   RGB. With the `image` feature, [`decode_luma_v1`], [`decode_rgba_v1`] and
-//!   [`Algorithm::hash_encoded`] read PNG and JPEG files.
+//!   [`Algorithm::hash_encoded`] read PNG and JPEG files, and GIF files with the `gif` feature.
 //! - Text: [`simhash_v1`] hashes weighted features, such as the words from [`words_v1`] or the
 //!   shingles from [`shingles_v1`].
 //! - Sets: [`minhash_v1`] makes a [`Signature`], 128 values that estimate how much two sets of
@@ -44,6 +44,8 @@
 //!
 //! - `image`: [`decode_luma_v1`], [`decode_rgba_v1`] and [`Algorithm::hash_encoded`], decoding PNG
 //!   and JPEG with the `image` crate.
+//! - `gif`: the same functions read GIF files too, the first frame of an animation, with the
+//!   `image` crate's `gif` decoder. Turns on `image`.
 //! - `serde`: `Serialize` and `Deserialize` for [`Hash`](struct@Hash), [`Algorithm`],
 //!   [`Signature`] and [`SignatureAlgorithm`], as their string forms.
 
@@ -54,6 +56,8 @@ mod blockhash;
 #[cfg(feature = "image")]
 mod decode;
 mod error;
+#[cfg(feature = "gif")]
+mod gif;
 mod hash;
 mod image_hash;
 mod luma;

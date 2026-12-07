@@ -1,4 +1,5 @@
-//! Decoding PNG and JPEG files to luma or RGBA, with the `image` feature.
+//! Decoding PNG and JPEG files, and GIF files with the `gif` feature, to luma or RGBA, with the
+//! `image` feature.
 
 use std::io::Cursor;
 
@@ -16,11 +17,14 @@ pub const DECODE_MAX_ALLOC: u64 = 256 * 1024 * 1024;
 /// before it applies any other limit, so a longer file is refused before decoding starts.
 pub const DECODE_MAX_INPUT: usize = 64 * 1024 * 1024;
 
-/// Decode a PNG or JPEG file and convert it to luma with [`luma_v1`](crate::luma_v1).
+/// Decode a PNG or JPEG file, or with the `gif` feature a GIF file, and convert it to luma with
+/// [`luma_v1`](crate::luma_v1).
 ///
 /// The format is read from the bytes, not a file name. The file is decoded by the `image` crate,
 /// converted to 8-bit RGB with its `to_rgb8`, then to luma with the v1 formula; alpha is ignored,
-/// and an 8-bit greyscale file keeps its values. Orientation metadata isn't applied.
+/// and an 8-bit greyscale file keeps its values. Orientation metadata isn't applied. A GIF gives
+/// the pixels [`decode_rgba_v1`] describes, its first frame on its screen, and its alpha is ignored
+/// like any other: a transparent pixel counts as the colour it has there.
 ///
 /// The limits bound what a hostile file can make the decoder allocate: the file may be at most
 /// [`DECODE_MAX_INPUT`] bytes, a side at most [`DECODE_MAX_DIMENSION`] pixels, **and** the decoder
@@ -31,23 +35,35 @@ pub const DECODE_MAX_INPUT: usize = 64 * 1024 * 1024;
 /// to [`LumaBuf::from_rgb8_v1`] or the luma to [`Luma::new`](crate::Luma::new). The RGB copy and
 /// the luma image come on top, at most four bytes for each pixel the limits allow.
 ///
+/// A GIF is held to the allocation limit from its structure, before its pixels are read: its
+/// screen at four bytes a pixel, its first frame at four more a pixel unless it fills whole rows of
+/// the screen, a byte for each of the frame's colour indices, and twice the bytes of any ICC
+/// profile or XMP block before the frame, which the decoder keeps in a buffer that grows by
+/// doubling, and 64 KiB for the decoder's own read buffer and LZW tables, must fit in
+/// [`DECODE_MAX_ALLOC`]. A GIF whose one
+/// frame fills its screen can have about 53 megapixels. Its screen's sides are held to
+/// [`DECODE_MAX_DIMENSION`] from its structure too, and so are what the GIF decoder refuses
+/// itself, an ICC profile or XMP block of more than 50,000,000 bytes and a first frame with no
+/// colour table: such a file is an error before the decoder reads any of it.
+///
 /// Decoding isn't a validity check: a truncated JPEG may decode with its missing part filled in,
 /// and hash without an error.
 ///
-/// The hash definitions start from pixels. A PNG decodes to the same pixels everywhere, but a
-/// JPEG decoder may round differently from another, or from a later version of itself, so a hash
-/// of a JPEG file can move by a few bits when the `image` crate changes.
+/// The hash definitions start from pixels. A PNG or a GIF decodes to the same pixels everywhere,
+/// but a JPEG decoder may round differently from another, or from a later version of itself, so a
+/// hash of a JPEG file can move by a few bits when the `image` crate changes.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Decode`] when the bytes aren't a PNG or JPEG file, are damaged, or are over
-/// the limits.
+/// Returns [`Error::Decode`] when the bytes aren't a PNG or JPEG file (or a GIF file, with the
+/// `gif` feature), are damaged, or are over the limits.
 pub fn decode_luma_v1(bytes: &[u8]) -> Result<LumaBuf> {
     let rgb = decode(bytes)?.into_rgb8();
     LumaBuf::from_rgb8_v1(rgb.width(), rgb.height(), rgb.as_raw())
 }
 
-/// Decode a PNG or JPEG file to 8-bit RGBA, the input of `pdq-v1` and `blockhash-v1`.
+/// Decode a PNG or JPEG file, or with the `gif` feature a GIF file, to 8-bit RGBA, the input of
+/// `pdq-v1` and `blockhash-v1`.
 ///
 /// The format is read from the bytes, not a file name, and the file is decoded by the `image`
 /// crate within the limits [`decode_luma_v1`] states; the RGBA copy comes on top, four bytes a
@@ -58,16 +74,28 @@ pub fn decode_luma_v1(bytes: &[u8]) -> Result<LumaBuf> {
 /// - Greyscale: a level `v` becomes `(v, v, v)`, with the file's alpha, or 255 without one.
 /// - 16-bit samples, alpha included, narrow to 8 bits as `(s + 128) / 257` in integer division,
 ///   the nearest 8-bit value.
+/// - GIF, with the `gif` feature: the first frame, as a viewer shows it before any time has
+///   passed. The canvas is the file's logical screen, every pixel `(0, 0, 0, 0)` to start with; the
+///   first frame is drawn on it at its offset, interlaced rows in their places, and any part of the
+///   frame outside the screen is cut off. A frame pixel is its colour in the frame's local colour
+///   table, or the global one when the frame has none, with alpha 255. A pixel of the transparent
+///   index has alpha 0 and keeps that index's colour, as a PNG palette entry made transparent does;
+///   an index past the end of the table is `(0, 0, 0, 0)`; so is every pixel of the screen the
+///   frame doesn't cover. The background colour the file names is ignored, as browsers ignore it.
+///   No later frame is decoded, so a frame's delay and disposal never matter. A GIF whose screen
+///   has no pixels, or whose first frame has none, is an error.
 ///
-/// Alpha is kept, not applied: a transparent pixel keeps the colour it's stored with, often black.
+/// Alpha is kept, not applied: a transparent pixel keeps the colour it's stored with, often black,
+/// or for a GIF the colour above.
 /// `blockhash-v1` counts a pixel with alpha 0 as white, and `pdq-v1` ignores alpha, as Meta's
 /// reference does with the RGB it's given, so a transparent area hashes as whatever colour the
 /// file stores there. Composite the image onto a background first if that matters.
 ///
-/// The hash definitions start from pixels. A PNG decodes to the same pixels everywhere, but a
-/// JPEG decoder may round differently from another, or from a later version of itself, so a hash
-/// of a JPEG file can move by a few bits when the `image` crate changes, or from the hash another
-/// program computes from its own decoding.
+/// The hash definitions start from pixels. A PNG decodes to the same pixels everywhere, and a GIF
+/// to the same pixels under any decoder that follows the rules above, but a JPEG decoder may round
+/// differently from another, or from a later version of itself, so a hash of a JPEG file can move
+/// by a few bits when the `image` crate changes, or from the hash another program computes from
+/// its own decoding.
 ///
 /// ```no_run
 /// use legit_hashes::{blockhash_v1, decode_rgba_v1, pdq_v1};
@@ -82,8 +110,8 @@ pub fn decode_luma_v1(bytes: &[u8]) -> Result<LumaBuf> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Decode`] when the bytes aren't a PNG or JPEG file, are damaged, or are over
-/// the limits.
+/// Returns [`Error::Decode`] when the bytes aren't a PNG or JPEG file (or a GIF file, with the
+/// `gif` feature), are damaged, or are over the limits.
 pub fn decode_rgba_v1(bytes: &[u8]) -> Result<RgbaBuf> {
     let image = decode(bytes)?;
     let (width, height) = (image.width(), image.height());
@@ -130,13 +158,24 @@ fn narrow(sample: u16) -> u8 {
     ((u32::from(sample) + 128) / 257) as u8
 }
 
-/// Decode a PNG or JPEG file within the limits.
+/// Decode a PNG or JPEG file, or a GIF with the `gif` feature, within the limits.
 fn decode(bytes: &[u8]) -> Result<DynamicImage> {
     if bytes.len() > DECODE_MAX_INPUT {
         return Err(Error::Decode(format!(
             "the file is `{}` bytes; at most `{DECODE_MAX_INPUT}` are read",
             bytes.len()
         )));
+    }
+    // No GIF byte reaches `image` or `gif` until this crate's own walk has followed the file to
+    // its first image descriptor and checked every limit from what it found: a walk that can't get
+    // that far is an error here, with no decoder made. (`image` holds a GIF's screen and frame
+    // buffers to the limit, not the frame's colour indices or the metadata the decoder keeps.)
+    #[cfg(feature = "gif")]
+    if crate::gif::SIGNATURES
+        .iter()
+        .any(|signature| bytes.starts_with(signature))
+    {
+        crate::gif::check(bytes)?;
     }
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()

@@ -1,7 +1,7 @@
 [package]
 name = "legit-hashes"
 description = "Versioned similarity hashes of images and text, and MinHash set signatures, with index keys for finding near matches"
-version = "0.2.2"
+version = "0.2.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -18,12 +18,22 @@ autotests = false
 name = "suite"
 path = "tests/suite.rs"
 
+# A GIF test that counts every byte allocated runs alone in its own binary, which other tests
+# running beside it would disturb.
+[[test]]
+name = "gif_allocation"
+path = "tests/gif_allocation.rs"
+required-features = ["gif"]
+
 [features]
 default = []
 ## Hash encoded PNG and JPEG files, decoded with the `image` crate.
 image = ["dep:image", "image/png", "image/jpeg"]
 ## Serialize and deserialize `Hash`, `Algorithm`, `Signature` and `SignatureAlgorithm` as their string forms.
 serde = ["dep:serde"]
+## Also hash GIF files, the first frame of an animation, decoded with the `image` crate's
+## pure-Rust `gif` decoder. Turns on `image`. Off by default.
+gif = ["image", "image/gif"]
 
 [dependencies]
 image = { workspace = true, optional = true }
@@ -32,9 +42,13 @@ sha1.workspace = true
 siphasher.workspace = true
 
 [dev-dependencies]
-# The crate itself with every feature on, so the workspace's plain `cargo test` covers the `image`
-# and `serde` code. A path dependency without a version is dropped from the published manifest.
+# The crate itself with `image` and `serde` on, so the workspace's plain `cargo test` covers their
+# code. `gif` stays off, so that run checks the default decoding byte for byte; `cargo test
+# --features gif` runs the GIF tests. A path dependency without a version is dropped from the
+# published manifest.
 legit-hashes = { path = ".", features = ["image", "serde"] }
+# The SHA-256 of the pixels a GIF fixture decodes to.
+sha2.workspace = true
 serde_json.workspace = true
 
 [lints]
