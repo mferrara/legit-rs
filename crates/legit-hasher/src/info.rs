@@ -19,7 +19,7 @@ pub const PEAK_BYTES_PER_PIXEL: u64 = 14;
 pub struct Info {
     /// The request and result format version this runner speaks: [`FORMAT`].
     pub format: u32,
-    /// The program, hash library and decoder, as every result names them.
+    /// The program, hash library and decoders, as every result names them.
     pub runner: Runner,
     /// Every definition the runner offers.
     pub definitions: Vec<DefinitionInfo>,

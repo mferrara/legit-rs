@@ -111,8 +111,12 @@ pub struct DecodeFacts {
     pub truncated: Option<bool>,
 }
 
-/// The program, hash library and decoder that made a result.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// The program, hash library and decoders that made a result.
+///
+/// Serialized, it also carries `decoders`, after `decoder`: the [`DECODERS`] of this build. They
+/// are not a field, so a program that builds a `Runner` itself keeps compiling; read them with
+/// [`Runner::decoders`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Runner {
     /// The program: `legit-hasher`.
     pub name: &'static str,
@@ -121,18 +125,66 @@ pub struct Runner {
     /// The exact `legit-hashes` release it was built with, such as `0.2.2`. Definitions never
     /// change within one, or ever.
     pub hashes: &'static str,
-    /// The decoder and its exact release, such as `image 0.25.10`. A decoder release can change
-    /// the pixels of a JPEG, and so its hashes.
+    /// The crate the runner decodes through and its exact release, such as `image 0.25.10`. It
+    /// hands each format to its own decoder, which [`Runner::decoders`] names.
     pub decoder: &'static str,
 }
 
-/// The runner that made every result of this build. The two releases are the ones `Cargo.lock`
+impl Runner {
+    /// The decoder of each image format in this build: [`DECODERS`].
+    ///
+    /// ```
+    /// let decoders = legit_hasher::RUNNER.decoders();
+    /// assert!(decoders.jpeg.starts_with("zune-jpeg "));
+    /// ```
+    #[must_use]
+    pub const fn decoders(&self) -> Decoders {
+        DECODERS
+    }
+}
+
+impl Serialize for Runner {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+
+        let mut runner = serializer.serialize_struct("Runner", 5)?;
+        runner.serialize_field("name", self.name)?;
+        runner.serialize_field("version", self.version)?;
+        runner.serialize_field("hashes", self.hashes)?;
+        runner.serialize_field("decoder", self.decoder)?;
+        runner.serialize_field("decoders", &self.decoders())?;
+        runner.end()
+    }
+}
+
+/// The code that turns each image format into pixels, with its exact release: a result's
+/// `runner.decoders`, keyed by the values `decode.format` takes.
+///
+/// A PNG decodes to the same pixels under any correct decoder, so only the JPEG decoder's release
+/// can move a hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
+pub struct Decoders {
+    /// The JPEG decoder, such as `zune-jpeg 0.5.15`.
+    pub jpeg: &'static str,
+    /// The PNG decoder, such as `png 0.18.1`.
+    pub png: &'static str,
+}
+
+/// The runner that made every result of this build. The releases are the ones `Cargo.lock`
 /// pins, and a test fails when they differ from it.
 pub const RUNNER: Runner = Runner {
     name: "legit-hasher",
     version: env!("CARGO_PKG_VERSION"),
     hashes: "0.2.2",
     decoder: "image 0.25.10",
+};
+
+/// The decoder of each format in this build, the releases `Cargo.lock` pins; a test fails when
+/// they differ from it, or when `image` no longer depends on them.
+pub const DECODERS: Decoders = Decoders {
+    jpeg: "zune-jpeg 0.5.15",
+    png: "png 0.18.1",
 };
 
 /// Time spent on the request, in microseconds, reported with `--timings`.
