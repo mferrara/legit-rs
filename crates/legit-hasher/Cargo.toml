@@ -1,7 +1,7 @@
 [package]
 name = "legit-hasher"
 description = "Every legit-hashes definition, images and text, for callers in any language: a command-line runner over JSON lines with resumable batches, and with the `serve` feature a worker that takes hashing tasks from Redis Streams"
-version = "0.1.6"
+version = "0.1.7"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -25,7 +25,7 @@ path = "tests/suite.rs"
 [dependencies]
 # The definitions themselves, with the `image` feature to decode PNG and JPEG. `path` for the
 # workspace, `version` so the crate packages.
-legit-hashes = { path = "../legit-hashes", version = "0.2.1", features = ["image"] }
+legit-hashes = { path = "../legit-hashes", version = "0.2.2", features = ["image"] }
 # Requests and results as JSON lines: the derive for the formats, `serde_json` to read and write
 # them. The crate parses its few command-line flags by hand rather than adding a parser.
 serde.workspace = true

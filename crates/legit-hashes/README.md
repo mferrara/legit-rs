@@ -226,7 +226,9 @@ Decoding isn't part of a definition: the definitions start from pixels. The two 
 `decode_luma_v1` and `decode_rgba_v1`, are versioned too: how they map greyscale, alpha and 16-bit
 files to pixels is frozen. A PNG decodes to the same
 pixels everywhere, but a JPEG decoder may round differently from another, or from a later version
-of itself, so the hash of a JPEG file can move by a few bits when the `image` crate changes.
+of itself, so the hash of a JPEG file can move by a few bits when the `image` crate or the JPEG
+decoder it uses (`zune-jpeg`) changes. A build that uses this crate's lock file, or its own, keeps
+one decoder; a build without a lock file takes the newest compatible one.
 
 ## Finding near matches
 
@@ -316,8 +318,10 @@ picture, or an edited copy of it, held as separate copies (re-encoded, re-saved 
 sometimes framed slightly differently), a `pdq-v1` distance of 31 found about half, 64 found 41 and
 80 found 45. Nothing judged different was closer than 84, though three pairs judged very similar
 but not the same sat between 50 and 64. The pairs were picked from candidates an older 64-bit hash
-had placed close together, so they are a small and selected sample: measure on your own data
-before choosing a threshold.
+had placed close together. In a second review of 210 pairs chosen by `pdq-v1` distance, 2 of 135
+pairs at 64 bits or under were unrelated images, against 30 of 38 at 74 to 80; a distance of 31
+found about half of the true matches and 64 about four fifths. Both are small and selected
+samples: measure on your own data before choosing a threshold.
 
 ## Limits
 
@@ -327,6 +331,18 @@ before choosing a threshold.
   `Luma::new`. GIF and WebP aren't decoded.
 - **Hashing isn't a validity check.** A truncated JPEG may decode with its missing part filled in
   and hash without an error.
+- **Some multi-scan JPEGs decode wrongly.** With the `image` feature, a sequential (baseline or
+  extended) JPEG whose colour components are stored in more than one scan decodes to wrong pixels
+  with the JPEG decoder this release is tested with (`zune-jpeg` 0.5.15, which the `image` crate
+  uses) when its chroma is subsampled vertically (4:2:0 or 4:4:0), when luma shares a scan with one
+  chroma component in a file whose chroma is subsampled, or, in some files, when it uses restart
+  markers. Its image hashes then don't describe the picture: for the first kind a `pdq-v1` hash is
+  as far from the right one as an unrelated picture's. Such files are rare (`jpegtran -scans` and
+  encoders that write each component in its own scan make them; cameras and the usual encoders
+  don't): none of 355 photographs checked for it is one. Ordinary interleaved files, progressive
+  files and greyscale files aren't affected. To hash such a file, decode it with another decoder and
+  pass the RGB to `LumaBuf::from_rgb8_v1`, or re-encode it as an ordinary baseline or progressive
+  JPEG first.
 - **Orientation and alpha.** EXIF orientation isn't applied. Every image hash but `blockhash-v1`
   ignores alpha: a transparent pixel counts as its stored colour, often black. `blockhash-v1`
   counts a fully transparent pixel as white and ignores partial transparency. Apply the
@@ -538,6 +554,14 @@ keys, and tests check that the two never compare, merge or parse as each other.
 ```sh
 cargo test -p legit-hashes
 ```
+
+## Changes in 0.2.2
+
+Documentation only. No definition, function or output changed. "Limits" names the multi-scan
+JPEGs that the JPEG decoder this release is tested with decodes to wrong pixels, and what to do
+with them. "Stored hashes and versions" says a JPEG hash can also move when the JPEG decoder under
+the `image` crate changes, and when a lock file keeps that decoder fixed. "Choosing a threshold"
+adds a second review of `pdq-v1` distances between real images.
 
 ## Changes in 0.2.1
 

@@ -1,7 +1,7 @@
 [package]
 name = "legit-hashes"
 description = "Versioned similarity hashes of images and text, and MinHash set signatures, with index keys for finding near matches"
-version = "0.2.1"
+version = "0.2.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

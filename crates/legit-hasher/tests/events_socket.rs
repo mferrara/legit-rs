@@ -280,9 +280,12 @@ fn pair(events: &[Event]) -> Vec<(Event, Event)> {
     tasks
 }
 
-/// Pair each finish's time with a result's `processing_ms`, both sorted, and check them within
-/// 10%, or 1 ms for a time under 10 ms, as `processing_ms` is a whole number of milliseconds.
-fn assert_times_match(mut took_us: Vec<u64>, results: &[TaskResult]) {
+/// Pair each finish's time with a result's `processing_ms`, both sorted, and check the finish's is
+/// never the later. The finish's time is taken when the handler returns, and `processing_ms` when
+/// the worker writes the result, after it, so the two agree only as closely as the scheduler lets
+/// them: a busy machine can put any time between. All that holds whatever it does is the order,
+/// with 1 ms allowed as `processing_ms` is cut to a whole number of milliseconds.
+fn assert_times_not_later(mut took_us: Vec<u64>, results: &[TaskResult]) {
     let mut processing: Vec<u64> = results
         .iter()
         .map(|result| result.processing_ms().expect("`processing_ms`"))
@@ -291,11 +294,9 @@ fn assert_times_match(mut took_us: Vec<u64>, results: &[TaskResult]) {
     processing.sort_unstable();
     assert_eq!(took_us.len(), processing.len());
     for (took, processing) in took_us.iter().zip(&processing) {
-        let took_ms = *took as f64 / 1_000.0;
-        let processing = *processing as f64;
         assert!(
-            (took_ms - processing).abs() <= (processing * 0.1).max(1.0),
-            "{took_ms} ms for {processing} ms: {took_us:?}"
+            *took < (processing + 1) * 1_000,
+            "{took} µs for {processing} ms: {took_us:?}"
         );
     }
 }
@@ -381,11 +382,11 @@ fn every_task_has_one_start_and_one_finish_numbered_without_a_gap() {
         bulk_results.iter().filter(|result| result.is_success()).count(),
         bulk.len() - 1
     );
-    assert_times_match(
+    assert_times_not_later(
         bulk_tasks.iter().map(|(_, finish)| finish.us.expect("us")).collect(),
         &bulk_results,
     );
-    assert_times_match(
+    assert_times_not_later(
         fast_tasks.iter().map(|(_, finish)| finish.us.expect("us")).collect(),
         &fast_results,
     );
@@ -716,6 +717,29 @@ fn a_task_whose_handler_panics_still_finishes_failed_and_frees_its_slot() {
     assert!(reader.is_empty());
 }
 
+/// Wait until the socket bound at `path` is closed everywhere: until a datagram sent there is refused.
+///
+/// Dropping a reader's socket closes this process's handle to it, but not always the socket. A child
+/// process another test is starting at that moment holds a copy of every handle this process has
+/// open, from its fork until it starts its program, which closes them; until then the socket stays
+/// open, and a datagram sent to it is queued rather than refused. Once this process's handle is
+/// closed no later child can copy it, so a refusal is final.
+fn wait_until_closed(path: &Path) {
+    let probe = UnixDatagram::unbound().expect("a socket");
+    probe.set_nonblocking(true).expect("non-blocking");
+    let started = Instant::now();
+    loop {
+        match probe.send_to(b"", path) {
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => return,
+            // Still open somewhere: queued, or its queue full...
+            _ => {
+                assert!(started.elapsed() < Duration::from_secs(60), "the socket is closed");
+                std::thread::yield_now();
+            }
+        }
+    }
+}
+
 #[test]
 fn with_no_reader_tasks_are_answered_and_events_dropped_and_a_reader_that_binds_later_gets_the_later_ones() {
     let scratch = Scratch::new("socket-absent");
@@ -737,6 +761,7 @@ fn with_no_reader_tasks_are_answered_and_events_dropped_and_a_reader_that_binds_
     // ...it goes away, leaving its socket file: dropped again...
     let reader_path = reader.path.clone();
     drop(reader.socket);
+    wait_until_closed(&reader_path);
     assert!(reader_path.exists());
     let results = send_and_wait(&streams, &[task("text_data", "gone", TEXT_OPTIONS)]);
     assert!(results[0].is_success());

@@ -66,7 +66,7 @@ echo '{"id": "cat", "path": "cat.jpg", "options": {"format": 1, "definitions": [
 ```
 
 ```json
-{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.6","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
+{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.7","hashes":"0.2.2","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
 ```
 
 Store each `value` as it is: it names its definition and parses back with `legit-hashes`. (Long
@@ -146,6 +146,11 @@ it's decoded straight to luma. Either way the pixels, and so the hashes, are exa
 `legit-hashes`' `decode_rgba_v1` and `decode_luma_v1` give. A request with only text definitions
 on an image reads the file but decodes nothing.
 
+A few multi-scan sequential JPEGs decode to wrong pixels with this release's JPEG decoder and so hash
+wrongly, with `status: success`; `legit-hashes`' README says which under "Limits". The `decoder`
+field names the `image` crate's release; the JPEG decoder under it is fixed by the lock file, which
+`cargo install --locked` uses.
+
 ## Results
 
 One JSON object per line, one per non-blank request line, with its fields in this order:
@@ -191,7 +196,7 @@ Each entry of `hashes` is one of:
 A complete error line:
 
 ```json
-{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.6","hashes":"0.2.1","decoder":"image 0.25.10"}}
+{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.7","hashes":"0.2.2","decoder":"image 0.25.10"}}
 ```
 
 ### Damaged files
@@ -326,7 +331,7 @@ go on.
 ```json
 {
   "format": 1,
-  "runner": {"name": "legit-hasher", "version": "0.1.6", "hashes": "0.2.1", "decoder": "image 0.25.10"},
+  "runner": {"name": "legit-hasher", "version": "0.1.7", "hashes": "0.2.2", "decoder": "image 0.25.10"},
   "definitions": [
     {"id": "pdq-v1", "input": "rgba", "bits": 256, "returns": ["value", "quality", "chunk_keys"], "parameters": ["chunk_keys"]},
     {"id": "minhash-v1", "input": "text", "values": 128, "returns": ["value", "empty", "band_keys"], "parameters": ["shingle", "tokens", "band_keys"]}
@@ -561,7 +566,7 @@ The result is a flat map: `task_id` `app_1`, `status` `success`, the echoed `mod
 `model_id`, `task_name` and `model_name`, `worker_id`, `processing_ms`, and `result`:
 
 ```json
-{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.6","hashes":"0.2.1","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
+{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.7","hashes":"0.2.2","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
 ```
 
 `legit-streams`' `producer` example sends tasks of this kind from Rust too.
@@ -916,7 +921,7 @@ read, such as a metrics agent or a status page, without parsing the log. Without
 is written.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.6","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":10886,"waiting_exact":false,"pending":64,"length":10950}}
+{"format":1,"program":"legit-hasher","version":"0.1.7","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":10886,"waiting_exact":false,"pending":64,"length":10950}}
 ```
 
 Every count is since the worker started.
@@ -933,7 +938,7 @@ Every count is since the worker started.
 | `bulk`, `fast` | Each lane's tasks; `fast` is `null` when the worker serves no fast lane (`--no-fast`). |
 | `….answered`, `….failed` | Tasks answered, and of those the ones that failed, as the heartbeat's `done` and `failed`, `fast_done` and `fast_failed`. A failed task is an answered one too: `failed` is part of `answered`, not beside it. |
 | `….rate_per_s` | Tasks answered in the interval over its length. |
-| `….median_ms`, `….p95_ms` | The median and 95th percentile of the time the worker spent on each task answered in the interval, as its result's `processing_ms` reports it in whole milliseconds, read here to the microsecond. Both are accurate to within 10%: they come from fixed buckets, none wider than 10% of its lower bound, from 0.01 ms to 10 minutes. `null` when no task was answered in the interval. |
+| `….median_ms`, `….p95_ms` | The median and 95th percentile of the time the worker spent on each task answered in the interval, up to the moment its handler returned, read to the microsecond on the clock the result's `processing_ms` is read from. `processing_ms` is taken later, when the result is written, so it is never less and on a busy machine can be more. Both figures are accurate to within 10% of those times: they come from fixed buckets, none wider than 10% of its lower bound, from 0.01 ms to 10 minutes. `null` when no task was answered in the interval. |
 | `fetch` | The heartbeat's `fetched`, `fetched_bytes`, `connections_opened`, `connections_reused` and `connect_retries`. |
 | `definitions` | For each definition, how many values it has computed without an error, both lanes together. A definition no task has asked for is absent; one asked for that has only failed, or only in tasks that failed before hashing, such as on a fetch or a decode, is `0`. |
 | `backlog` | The bulk task stream's group, read with `XINFO GROUPS`: `waiting`, the tasks not yet delivered to any worker; `waiting_exact`, `true` when `waiting` is the server's own count (the group's `lag`) and `false` when it is an estimate or `null`; `pending`, the tasks delivered and not yet answered, by every worker of the group; and `length`, the stream's length when it was read, which is only when the server gave no lag, else `null`. Without a lag, `waiting` is the estimate `length` less `pending`, never below 0, and `null` only when the length couldn't be read either. Read once a document, on a connection of its own and never one a task uses, for at most 2 s; `backlog` is `null` when it couldn't be read. |
@@ -1024,7 +1029,7 @@ times. The log has no line per task, and gets none. Without the flag nothing is 
 nothing is recorded.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.6","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
+{"format":1,"program":"legit-hasher","version":"0.1.7","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
 ```
 
 | Field | What it is |
@@ -1048,7 +1053,8 @@ Each record is, in order:
 3. the outcome: `1` answered without a failure, `0` failed, exactly as the stats file counts
    `failed`: an error, or a result with a failed definition;
 4. the microseconds the worker spent on the task, on the clock the result's `processing_ms` and the
-   stats file's times are read from.
+   stats file's times are read from, up to the moment its handler returned: never more than the
+   result's `processing_ms` (allowing for its cut to whole milliseconds), and on a busy machine less.
 
 The file never holds a task id or entry id, a `model_type`, `model_id` or `model_name`, a source,
 a URL or an address, a host, stream, group, consumer, key prefix or application name, an error's
@@ -1111,7 +1117,7 @@ under fixed keys:
 | `slot` | The task's slot on its lane: the lowest number from `0` that no other running task of the lane holds, taken at the start and freed at the finish, and the same in both. With `--jobs 64` the bulk lane's slots are `0` to `63`, and no two running tasks ever hold one, so a display can draw a slot as a row. |
 | `kind` | What the task asks to be hashed, from its payload field alone: `1` an image (`image_data` or `image_url`), `2` a text (`text_data`), `0` anything else, such as a distance task or a payload that can't be told. |
 | `ok` | On a finish only: `1` answered without a failure, `0` failed, exactly as the stats file counts `failed`. |
-| `us` | On a finish only: the microseconds the worker spent on the task, on the clock the result's `processing_ms` and the events file read. |
+| `us` | On a finish only: the microseconds the worker spent on the task, on the clock the result's `processing_ms` and the events file read, up to the moment its handler returned: never more than the result's `processing_ms` (allowing for its cut to whole milliseconds), and on a busy machine less. |
 
 A datagram never holds a task id or entry id, a `model_type`, `model_id` or `model_name`, a
 source, a URL or an address, a host, stream, group, consumer, key prefix or application name, an
@@ -1215,7 +1221,7 @@ the order they are installed. It doesn't repeat what
 The names are examples: the allowed host `images.example.com`, the Redis unit `streams-redis` on
 port 6390, the private address `192.0.2.10`, the events group `legit-hasher-events`. The commands
 are for Debian and Ubuntu, run as root, from the crate's own directory: `cargo install` (below)
-leaves its source in cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hasher-0.1.6/`.
+leaves its source in cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hasher-0.1.7/`.
 `legit-hamming` ships the same two Redis files, and one Redis may serve both kinds of worker.
 
 ### Redis
@@ -1274,7 +1280,7 @@ been written or tested yet.
 ### Installing the program
 
 ```sh
-cargo install --locked legit-hasher --version 0.1.6 --features serve --root /usr/local
+cargo install --locked legit-hasher --version 0.1.7 --features serve --root /usr/local
 ```
 
 Keep the release before it for a rollback: for example, install each release under its own
@@ -1503,51 +1509,58 @@ compares pairs and refuses images; and both lanes hold the text, `options` and d
 The address check is tested against a table of every refused range and its neighbours, and the
 allowlist against strict and tricky spellings, with no connection made. Fetching runs against an
 HTTP server on `127.0.0.1` the tests start: the size cap, from the length and while streaming;
-timeouts; redirects off by default, followed when allowed, and a redirect's body left unread; a
-host off the allowlist, another port of an allowed host, and a user over plain `http`, directly
-and through a redirect; an allowed name that resolves to loopback, refused before connecting; the
+timeouts; redirects off by default, followed when allowed, and a redirect's body left unread; a host
+off the allowlist, another port of an allowed host, and a user over plain `http`, directly and
+through a redirect; an allowed name that resolves to loopback, refused before connecting; the
 `User-Agent`; and a query string and a password in the URL, found in no log line and no result
-field. The test server can keep connections open and count them, and speaks plain `http` only:
-200 fetches in a row use one connection, 8 threads making 400 fetches at most 8, a worker with 8
-jobs counts in its heartbeat what it opened and reused, a connection idle past `--idle-timeout`
-isn't reused and is closed, a redirect's connection, with a body or none, is closed and never
-reused, a pooled
-connection serves only its own host and port, every request is checked before it's written while
-a connection is idle, and no cookie reaches the next fetch. With a resolver the tests script,
+field. The test server can keep connections open and count them, and speaks plain `http` only: 200
+fetches in a row use one connection, 8 threads making 400 fetches at most 8, a worker with 8 jobs
+counts in its heartbeat what it opened and reused, a connection idle past `--idle-timeout` isn't
+reused and is closed, a redirect's connection, with a body or none, is closed and never reused, a
+pooled connection serves only its own host and port, every request is checked before it's written
+while a connection is idle, and no cookie reaches the next fetch. With a resolver the tests script,
 every checked address is tried in order, many fetches at once fall through an unreachable first
 address, a final connect failure counts its connects, addresses and attempts and names no address,
-and a failed connect is tried once more on a new resolution checked again, but never after a byte
-of a reply, for a status or past the deadline. A stop lets a fetch already begun finish within the
+and a failed connect is tried once more on a new resolution checked again, but never after a byte of
+a reply, for a status or past the deadline. A stop lets a fetch already begun finish within the
 grace and answers its task, releases at once a task that reaches the worker after the stop, and
 releases a task that outlasts the grace. The stats file is read as a collector would: the first
-document's nulls, a median and 95th percentile within 10% of the `processing_ms` of tasks that
-waited known, spread times for their images, failures counted as answered too, each definition's
-values with one failing on one task, the backlog of tasks added, delivered and acknowledged on the
-double and `null` when it can't be read, no temporary file left behind even when a write fails,
-a failed write leaving the next document a first one or measured from the last one written, a
-reader looping on the file while it's rewritten 1,000 times never reading part of a document, and
-none of the names, addresses, error texts, hashes or model types a worker given distinctive ones
-handled in the file. The events file is driven the same way, a write at a time: the first
-document numbered 1 and empty and the last stopped, each task's lane, outcome and time against its
-result's `processing_ms` in the order answered, failures as the stats file counts them and the
-documents adding up to its counts, nothing written and no number taken for an interval with no
-task, `--events-max 5` keeping 5 of 12 and counting 7 dropped, a failed write leaving no file
-behind and its records counted as dropped in the next, a reader looping on 1,000 rewrites, none
-of a worker's distinctive ids, names, sources, URLs, definitions or errors in any document, the
-flags' mistakes, and no buffer at all without the flag. The events socket is read by a socket
-each test binds, in batches whose datagrams fit the kernel's queue: every task one start and one
-finish, numbered without a gap, the finish's time matched to the result's `processing_ms`; four
-jobs held open by their fetch holding slots 0 to 3, a fifth task taking the slot the first freed,
-and no slot started twice before its finish over 300 tasks on both lanes; each kind; failures
-finishing with `ok` 0 and the finishes adding up to the stats file's counts; a handler that
-panics, through the crate's own test build, finishing failed and freeing its slot; no reader, a
-reader binding later and one binding again, with nothing created at the path; a reader that never
-reads while 3,000 tasks run; the same distinctive values as the files', in no datagram; and the
-flags' mistakes. For `https`, reuse rests on `ureq`'s pool, which keys a
-connection by scheme, host, port and user, and takes back only one whose response was read to its
-end. No test reaches another machine.
+document's nulls, a median and 95th percentile no more than 10% over the `processing_ms` of tasks
+that waited known, spread times for their images, and no more than 10% under those waits, failures
+counted as answered too, each definition's values with one failing on one task, the backlog of tasks
+added, delivered and acknowledged on the double and `null` when it can't be read, no temporary file
+left behind even when a write fails, a failed write leaving the next document a first one or
+measured from the last one written, a reader looping on the file while it's rewritten 1,000 times
+never reading part of a document, and none of the names, addresses, error texts, hashes or model
+types a worker given distinctive ones handled in the file. The events file is driven the same way, a
+write at a time: the first document numbered 1 and empty and the last stopped, each task's lane,
+outcome and time against its result's `processing_ms` in the order answered, failures as the stats
+file counts them and the documents adding up to its counts, nothing written and no number taken for
+an interval with no task, `--events-max 5` keeping 5 of 12 and counting 7 dropped, a failed write
+leaving no file behind and its records counted as dropped in the next, a reader looping on 1,000
+rewrites, none of a worker's distinctive ids, names, sources, URLs, definitions or errors in any
+document, the flags' mistakes, and no buffer at all without the flag. The events socket is read by a
+socket each test binds, in batches whose datagrams fit the kernel's queue: every task one start and
+one finish, numbered without a gap, the finish's time never later than the result's `processing_ms`;
+four jobs held open by their fetch holding slots 0 to 3, a fifth task taking the slot the first
+freed, and no slot started twice before its finish over 300 tasks on both lanes; each kind; failures
+finishing with `ok` 0 and the finishes adding up to the stats file's counts; a handler that panics,
+through the crate's own test build, finishing failed and freeing its slot; no reader, a reader
+binding later and one binding again, with nothing created at the path; a reader that never reads
+while 3,000 tasks run; the same distinctive values as the files', in no datagram; and the flags'
+mistakes. For `https`, reuse rests on `ureq`'s pool, which keys a connection by scheme, host, port
+and user, and takes back only one whose response was read to its end. No test reaches another
+machine.
 
 ## Changes
+
+### 0.1.7
+
+Documentation only. Built with `legit-hashes` 0.2.2, so `runner.hashes` reads `0.2.2`; no hash,
+field or behaviour changed. The stats file's times, the events file's and the events socket's say
+that a task's time runs to the moment its handler returned, so it is never more than the result's
+`processing_ms`, and "Testing" says what the tests hold them to. "Images" points to the JPEGs
+that decode wrongly and says what the `decoder` field does and doesn't name.
 
 ### 0.1.6
 
