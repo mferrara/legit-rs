@@ -66,7 +66,7 @@ echo '{"id": "cat", "path": "cat.jpg", "options": {"format": 1, "definitions": [
 ```
 
 ```json
-{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.7","hashes":"0.2.2","decoder":"image 0.25.10"},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
+{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.8","hashes":"0.2.2","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
 ```
 
 Store each `value` as it is: it names its definition and parses back with `legit-hashes`. (Long
@@ -147,9 +147,9 @@ it's decoded straight to luma. Either way the pixels, and so the hashes, are exa
 on an image reads the file but decodes nothing.
 
 A few multi-scan sequential JPEGs decode to wrong pixels with this release's JPEG decoder and so hash
-wrongly, with `status: success`; `legit-hashes`' README says which under "Limits". The `decoder`
-field names the `image` crate's release; the JPEG decoder under it is fixed by the lock file, which
-`cargo install --locked` uses.
+wrongly, with `status: success`; `legit-hashes`' README says which under "Limits". A result's
+`runner.decoders.jpeg` names that decoder and its release, and `runner.decoder` the `image` crate
+the runner decodes through; [Results](#results) says what each names.
 
 ## Results
 
@@ -166,9 +166,26 @@ One JSON object per line, one per non-blank request line, with its fields in thi
 | `width`, `height` | image decoded | The size of the pixels hashed: after orientation, if applied. |
 | `source` | image read | `bytes`, the source's byte length, and `sha1`, its SHA-1 as 40 hex digits: proof of which bytes were hashed. An identity check, not a security measure. |
 | `decode` | image decoded | `format` (`jpeg` or `png`), `frames` (how many the file holds; the first is hashed), `orientation_tag` (the EXIF tag, or `null`), `orientation_applied`, and `truncated` (below). |
-| `runner` | always | `name`, `version`, `hashes` (the exact `legit-hashes` release) and `decoder` (the decoder and its exact release), so every stored hash can record what made it: a decoder release can change pixels, and so hashes. |
+| `runner` | always | `name`, `version`, `hashes`, `decoder` and `decoders`, so every stored hash can record what made it; below. |
 | `hashes` | on success | One entry per requested definition, in request order. |
 | `timings` | with `--timings`, once a request was read | `read_us`, `decode_us` and `total_us`, in microseconds. |
+
+`runner` names the program and the code beneath it, each with its exact release:
+
+- `name` and `version`: `legit-hasher` and its release.
+- `hashes`: the `legit-hashes` release. Definitions never change within one, or ever.
+- `decoder`: the `image` crate the runner decodes through, such as `image 0.25.10`. It reads the
+  bytes and hands each format to a decoder of its own; it doesn't turn them into pixels itself.
+- `decoders`: the code that does, for each format, keyed by the values `decode.format` takes:
+  `{"jpeg": "zune-jpeg 0.5.15", "png": "png 0.18.1"}`. `runner.decoders[decode.format]` is the
+  decoder of that result's image. A PNG decodes to the same pixels under any correct decoder, so
+  only the `jpeg` entry's release can move a hash: a JPEG decoder may round differently, or
+  decode a file it read wrongly before. Store it beside a JPEG's hashes.
+
+`runner` is the same in every result of one program, text results and errors included. Its
+releases are those of the release's lock file, which a program installed with
+`cargo install --locked`, as [Installation](#installation) says to, is built from; a build that
+resolves its own dependencies may use other releases than it reports.
 
 Each entry of `hashes` is one of:
 
@@ -196,7 +213,7 @@ Each entry of `hashes` is one of:
 A complete error line:
 
 ```json
-{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.7","hashes":"0.2.2","decoder":"image 0.25.10"}}
+{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.8","hashes":"0.2.2","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}}}
 ```
 
 ### Damaged files
@@ -331,7 +348,8 @@ go on.
 ```json
 {
   "format": 1,
-  "runner": {"name": "legit-hasher", "version": "0.1.7", "hashes": "0.2.2", "decoder": "image 0.25.10"},
+  "runner": {"name": "legit-hasher", "version": "0.1.8", "hashes": "0.2.2", "decoder": "image 0.25.10",
+             "decoders": {"jpeg": "zune-jpeg 0.5.15", "png": "png 0.18.1"}},
   "definitions": [
     {"id": "pdq-v1", "input": "rgba", "bits": 256, "returns": ["value", "quality", "chunk_keys"], "parameters": ["chunk_keys"]},
     {"id": "minhash-v1", "input": "text", "values": 128, "returns": ["value", "empty", "band_keys"], "parameters": ["shingle", "tokens", "band_keys"]}
@@ -566,7 +584,7 @@ The result is a flat map: `task_id` `app_1`, `status` `success`, the echoed `mod
 `model_id`, `task_name` and `model_name`, `worker_id`, `processing_ms`, and `result`:
 
 ```json
-{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.7","hashes":"0.2.2","decoder":"image 0.25.10"},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
+{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.8","hashes":"0.2.2","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
 ```
 
 `legit-streams`' `producer` example sends tasks of this kind from Rust too.
@@ -921,7 +939,7 @@ read, such as a metrics agent or a status page, without parsing the log. Without
 is written.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.7","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":10886,"waiting_exact":false,"pending":64,"length":10950}}
+{"format":1,"program":"legit-hasher","version":"0.1.8","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":10886,"waiting_exact":false,"pending":64,"length":10950}}
 ```
 
 Every count is since the worker started.
@@ -1029,7 +1047,7 @@ times. The log has no line per task, and gets none. Without the flag nothing is 
 nothing is recorded.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.7","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
+{"format":1,"program":"legit-hasher","version":"0.1.8","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
 ```
 
 | Field | What it is |
@@ -1221,7 +1239,7 @@ the order they are installed. It doesn't repeat what
 The names are examples: the allowed host `images.example.com`, the Redis unit `streams-redis` on
 port 6390, the private address `192.0.2.10`, the events group `legit-hasher-events`. The commands
 are for Debian and Ubuntu, run as root, from the crate's own directory: `cargo install` (below)
-leaves its source in cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hasher-0.1.7/`.
+leaves its source in cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hasher-0.1.8/`.
 `legit-hamming` ships the same two Redis files, and one Redis may serve both kinds of worker.
 
 ### Redis
@@ -1280,7 +1298,7 @@ been written or tested yet.
 ### Installing the program
 
 ```sh
-cargo install --locked legit-hasher --version 0.1.7 --features serve --root /usr/local
+cargo install --locked legit-hasher --version 0.1.8 --features serve --root /usr/local
 ```
 
 Keep the release before it for a rollback: for example, install each release under its own
@@ -1553,6 +1571,15 @@ and user, and takes back only one whose response was read to its end. No test re
 machine.
 
 ## Changes
+
+### 0.1.8
+
+`runner` gains `decoders`, the decoder of each format and its release, keyed like `decode.format`:
+`{"jpeg": "zune-jpeg 0.5.15", "png": "png 0.18.1"}`. The JPEG decoder is the one release under the
+runner that can move a hash, and `decoder`, which reads `image 0.25.10` as before, names the crate
+above it. [Results](#results) says what each entry names. The format stays `1`: it is an added
+field. For the library, `DECODERS`, the `Decoders` type and `Runner::decoders` are new; `Runner`'s
+fields are as they were. No hash, flag or other field changed.
 
 ### 0.1.7
 

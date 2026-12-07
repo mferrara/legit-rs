@@ -157,6 +157,92 @@ fn the_reported_releases_are_the_ones_the_lock_file_pins() {
     let reported = &info(&[])["runner"];
     assert_eq!(reported["hashes"], hashes[0]);
     assert_eq!(reported["decoder"], format!("image {}", image[0]));
+
+    // Each format's decoder: the release the lock pins, and a crate `image` itself depends on in
+    // the lock, so a move of `image` to another decoder fails here...
+    let image_dependencies = locked_dependencies(&lock, "image");
+    let decoders = legit_hasher::DECODERS;
+    assert_eq!(runner.decoders(), decoders);
+    for (format, decoder) in [("jpeg", decoders.jpeg), ("png", decoders.png)] {
+        let (name, version) = decoder.split_once(' ').expect("`<crate> <release>`");
+        assert_eq!(
+            locked_versions(&lock, name),
+            [version],
+            "DECODERS.{format} differs from Cargo.lock"
+        );
+        assert!(
+            image_dependencies.iter().any(|dependency| dependency == name),
+            "`image` no longer depends on `{name}`: {image_dependencies:?}"
+        );
+        assert_eq!(reported["decoders"][format], decoder);
+    }
+    // ...and the keys are exactly the formats `decode.format` takes.
+    let keys: Vec<&String> = reported["decoders"].as_object().expect("a map").keys().collect();
+    assert_eq!(keys, ["jpeg", "png"]);
+    assert_eq!(info(&[])["image_formats"], serde_json::json!(["jpeg", "png"]));
+}
+
+#[test]
+fn a_runner_built_with_the_0_1_7_fields_still_compiles_and_serializes_its_decoders() {
+    // Exactly the fields `Runner` had in 0.1.7: a program that builds one keeps compiling...
+    let runner = legit_hasher::Runner {
+        name: "legit-hasher",
+        version: "0.1.7",
+        hashes: "0.2.2",
+        decoder: "image 0.25.10",
+    };
+    let legit_hasher::Runner {
+        name,
+        version,
+        hashes,
+        decoder,
+    } = &runner;
+    assert_eq!(
+        (*name, *version, *hashes, *decoder),
+        ("legit-hasher", "0.1.7", "0.2.2", "image 0.25.10")
+    );
+    // ...and its JSON is 0.1.7's, with `decoders` added after `decoder`.
+    assert_eq!(
+        serde_json::to_string(&runner).expect("JSON"),
+        concat!(
+            r#"{"name":"legit-hasher","version":"0.1.7","hashes":"0.2.2","decoder":"image 0.25.10","#,
+            r#""decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}}"#
+        )
+    );
+    // A reader that knows only 0.1.7's keys reads a result as before.
+    #[derive(serde::Deserialize)]
+    struct Before {
+        name: String,
+        version: String,
+        hashes: String,
+        decoder: String,
+    }
+    let read: Before = serde_json::from_value(info(&[])["runner"].clone()).expect("read with 0.1.7's keys");
+    assert_eq!(
+        (
+            read.name.as_str(),
+            read.version.as_str(),
+            read.hashes.as_str(),
+            read.decoder.as_str()
+        ),
+        ("legit-hasher", env!("CARGO_PKG_VERSION"), "0.2.2", "image 0.25.10")
+    );
+}
+
+/// The names `Cargo.lock` lists as the dependencies of the one package `name`, without the version
+/// a name carries when the lock holds two releases of it.
+fn locked_dependencies(lock: &str, name: &str) -> Vec<String> {
+    let header = format!("[[package]]\nname = \"{name}\"\n");
+    let start = lock.find(&header).unwrap_or_else(|| panic!("`{name}` is in the lock"));
+    let package = lock[start + header.len()..].split("\n\n").next().unwrap_or_default();
+    let Some((_, list)) = package.split_once("dependencies = [\n") else {
+        return Vec::new();
+    };
+    list.lines()
+        .take_while(|line| *line != "]")
+        .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+        .map(|entry| entry.split(' ').next().unwrap_or(entry).to_owned())
+        .collect()
 }
 
 #[test]

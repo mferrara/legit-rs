@@ -47,7 +47,8 @@ pub use error::{Error, Result};
 pub use hasher::{MAX_METADATA_BYTES, Settings, hash};
 pub use info::{Cpu, DefinitionInfo, Info, Limits, MALLOC_VARIABLE, Malloc, PEAK_BYTES_PER_PIXEL, ServeInfo};
 pub use outcome::{
-    DecodeFacts, DefinitionError, HashOutcome, Outcome, RUNNER, RequestError, Runner, SourceFacts, Status, Timings,
+    DECODERS, DecodeFacts, Decoders, DefinitionError, HashOutcome, Outcome, RUNNER, RequestError, Runner, SourceFacts,
+    Status, Timings,
 };
 pub use request::{Entry, Id, MAX_DEFINITIONS, MAX_OPTIONS_BYTES, Options, Orientation, Request, Source};
 pub use resume::Finished;
