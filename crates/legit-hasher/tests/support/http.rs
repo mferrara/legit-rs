@@ -8,7 +8,7 @@
 //! port; `/with-user/<name>`, to the file with a user and password in the URL;
 //! `/redirect-body/<bytes>/<name>`, a redirect whose own body is that long;
 //! `/redirect-endless/<name>`, a redirect whose own body never ends; `/expired`, `/missing`,
-//! `/broken`; `/declared-big`; `/endless`; `/stall-headers` and `/stall-body/<name>`;
+//! `/broken`; `/status/<code>`, that status with a short body; `/declared-big`; `/endless`; `/stall-headers` and `/stall-body/<name>`;
 //! `/slow/<ms>/<name>`, the file after a wait of that many milliseconds;
 //! `/gate/<gate>/<name>`, the file once [`HttpServer::open`] has opened that gate;
 //! `/cookie/<name>`, the file with a `Set-Cookie`; `/early-redirect/<name>`, a `103 Early Hints`
@@ -334,6 +334,7 @@ fn answer(stream: &mut TcpStream, state: &State, port: u16, connection: u64, hea
         ["expired"] => reply(stream, "403 Forbidden", "", b"<Error>Request has expired</Error>"),
         ["missing"] => reply(stream, "404 Not Found", "", b"not found"),
         ["broken"] => reply(stream, "500 Internal Server Error", "", b"oops"),
+        ["status", code] => reply(stream, &format!("{code} Status"), "", b"refused"),
         ["declared-big"] => {
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000000\r\nConnection: close\r\n\r\n");
             let _ = stream.write_all(&[0u8; 1024]);

@@ -241,7 +241,7 @@ fn cases(server: &HttpServer) -> Vec<Case> {
             .find(|(name, _)| *name == "path")
             .map(|(_, path)| fixtures.join(path));
         if path.as_ref().is_some_and(|path| !path.is_file()) {
-            // `read_failed` is the batch's; a URL that isn't there is `download_failed`, below...
+            // `read_failed` is the batch's; a URL that isn't there is `url_expired`, below...
             continue;
         }
         let mut variants = vec!["inline"];
@@ -441,8 +441,9 @@ fn errors_are_the_contracts_error_results() {
     assert_eq!(code("app_two").as_deref(), Some("no_source"));
     assert_eq!(code("app_no_options").as_deref(), Some("invalid_options"));
     assert_eq!(code("app_bad_json").as_deref(), Some("invalid_options"));
-    assert_eq!(code("app_missing").as_deref(), Some("download_failed"));
-    assert_eq!(object("app_missing")["error_type"], "download_failed");
+    assert_eq!(code("app_missing").as_deref(), Some("url_expired"));
+    assert_eq!(object("app_missing")["error_type"], "url_expired");
+    assert_eq!(results["app_missing"].get("http_status"), Some("404"));
     assert!(
         object("app_missing")["runner"].is_object(),
         "the runner reaches the caller"
@@ -1076,7 +1077,7 @@ fn a_fetch_reports_refusals_and_failures_of_the_server() {
     let server = file_server();
     for (target, code) in [
         ("/expired", RequestError::UrlExpired),
-        ("/missing", RequestError::DownloadFailed),
+        ("/missing", RequestError::UrlExpired),
         ("/broken", RequestError::DownloadFailed),
     ] {
         assert_eq!(
@@ -1112,6 +1113,218 @@ fn a_fetch_reports_refusals_and_failures_of_the_server() {
     .fetch(&format!("http://127.0.0.1:{port}/x.png"))
     .expect_err("closed port");
     assert_eq!(refused.code, RequestError::DownloadFailed);
+}
+
+#[test]
+fn a_refused_status_is_url_expired_or_download_failed_and_the_failure_keeps_it() {
+    let server = file_server();
+    let fetch = |target: &str| {
+        fetcher(&server, |_| {})
+            .fetch_with_status(&server.url(target))
+            .expect_err(target)
+    };
+    for status in [401, 403, 404, 410] {
+        let failure = fetch(&format!("/status/{status}"));
+        assert_eq!(failure.error.code, RequestError::UrlExpired, "{status}");
+        assert_eq!(failure.status, Some(status));
+        // `fetch` fails the same way, without the status...
+        let error = fetcher(&server, |_| {})
+            .fetch(&server.url(&format!("/status/{status}")))
+            .expect_err("refused");
+        assert_eq!(error, failure.error);
+    }
+    for status in [400, 405, 429, 500, 503] {
+        let failure = fetch(&format!("/status/{status}"));
+        assert_eq!(failure.error.code, RequestError::DownloadFailed, "{status}");
+        assert_eq!(failure.status, Some(status));
+        assert_eq!(
+            failure.error.message,
+            format!("`{}` answered `{status}`", server.url(&format!("/status/{status}")))
+        );
+    }
+    // A credential refused reads as one; a missing object reads as missing, not as a signature...
+    assert!(fetch("/status/403").error.message.contains("its signature has expired"));
+    for (status, meaning) in [
+        (404, "there is no object at this URL"),
+        (410, "the object is gone for good"),
+    ] {
+        let message = fetch(&format!("/status/{status}")).error.message;
+        assert!(message.ends_with(meaning), "{message}");
+        assert!(!message.contains("signature"), "{message}");
+    }
+    // A redirect not followed is `download_failed` with its own status...
+    let failure = fetch("/redirect/1/grey.png");
+    assert_eq!(failure.error.code, RequestError::DownloadFailed);
+    assert_eq!(failure.status, Some(302));
+    // ...and one followed past the limit too, with the status of the last answer.
+    let failure = fetcher(&server, |policy| policy.max_redirects = 1)
+        .fetch_with_status(&server.url("/redirect/2/grey.png"))
+        .expect_err("two");
+    assert_eq!(
+        (failure.error.code, failure.status),
+        (RequestError::DownloadFailed, Some(302))
+    );
+    // A followed redirect to a refused status gives that status...
+    let failure = fetcher(&server, |policy| policy.max_redirects = 1)
+        .fetch_with_status(&server.url("/redirect/1/nothing-here.png"))
+        .expect_err("missing");
+    assert_eq!(
+        (failure.error.code, failure.status),
+        (RequestError::UrlExpired, Some(404))
+    );
+
+    // A failure with no HTTP answer has no status: a host refused, a connection that fails, a
+    // timeout, a body over the cap...
+    let refused = fetch_failure_without_answer(&server);
+    for (what, failure) in refused {
+        assert_eq!(failure.status, None, "{what}");
+    }
+    server.release();
+}
+
+/// Failures with no HTTP answer to give a status: a host off the allowlist, a closed port, a
+/// timeout, and bodies over the cap, declared or read.
+fn fetch_failure_without_answer(server: &HttpServer) -> Vec<(&'static str, legit_hasher::serve::FetchFailure)> {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("a port")
+        .local_addr()
+        .expect("an address")
+        .port();
+    let closed = Fetcher::new(
+        local_policy(server)
+            .allow_host(&format!("127.0.0.1:{port}"))
+            .expect("valid"),
+    );
+    let failures = vec![
+        (
+            "host",
+            fetcher(server, |_| {}).fetch_with_status("http://images.example.com/a.jpg"),
+        ),
+        (
+            "connect",
+            closed.fetch_with_status(&format!("http://127.0.0.1:{port}/x.png")),
+        ),
+        (
+            "timeout",
+            fetcher(server, |policy| policy.timeout = Duration::from_millis(300))
+                .fetch_with_status(&server.url("/stall-headers")),
+        ),
+        (
+            "declared",
+            fetcher(server, |_| {}).fetch_with_status(&server.url("/declared-big")),
+        ),
+        (
+            "read",
+            fetcher(server, |policy| policy.max_bytes = 1024).fetch_with_status(&server.url("/endless")),
+        ),
+    ];
+    let expected = [
+        RequestError::HostNotAllowed,
+        RequestError::DownloadFailed,
+        RequestError::DownloadFailed,
+        RequestError::TooLarge,
+        RequestError::TooLarge,
+    ];
+    failures
+        .into_iter()
+        .zip(expected)
+        .map(|((what, result), code)| {
+            let failure = result.expect_err(what);
+            assert_eq!(failure.error.code, code, "{what}");
+            (what, failure)
+        })
+        .collect()
+}
+
+#[test]
+fn an_error_result_carries_http_status_only_when_the_fetch_ended_on_a_refused_status() {
+    let server = file_server();
+    let options = r#"{"format":1,"definitions":[{"id":"pdq-v1"}]}"#;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("a port")
+        .local_addr()
+        .expect("an address")
+        .port();
+    let secret = "?X-Amz-Signature=QUERY-SECRET";
+    let cases: Vec<(String, &str, Option<&str>)> = vec![
+        (server.url(&format!("/status/401{secret}")), "url_expired", Some("401")),
+        (server.url(&format!("/status/403{secret}")), "url_expired", Some("403")),
+        (server.url(&format!("/status/404{secret}")), "url_expired", Some("404")),
+        (server.url(&format!("/status/410{secret}")), "url_expired", Some("410")),
+        (
+            server.url(&format!("/status/500{secret}")),
+            "download_failed",
+            Some("500"),
+        ),
+        (
+            server.url(&format!("/redirect/1/grey.png{secret}")),
+            "download_failed",
+            Some("302"),
+        ),
+        (
+            format!("https://images.example.com/a.jpg{secret}"),
+            "host_not_allowed",
+            None,
+        ),
+        (
+            format!("http://127.0.0.1:{port}/x.png{secret}"),
+            "download_failed",
+            None,
+        ),
+        (server.url(&format!("/stall-headers{secret}")), "download_failed", None),
+        (server.url(&format!("/declared-big{secret}")), "too_large", None),
+    ];
+    let tasks: Vec<Task> = cases
+        .iter()
+        .enumerate()
+        .map(|(index, (url, _, _))| {
+            task(
+                &format!("app_status{index}"),
+                &pairs(&[("image_url", url), ("options", options)]),
+            )
+        })
+        .collect();
+    let mut config = config_with(&server);
+    config.fetch = config.fetch.allow_host(&format!("127.0.0.1:{port}")).expect("valid");
+    config.fetch.timeout = Duration::from_millis(500);
+    config.fetch.connect_retries = 0;
+    let results = serve_all(config, &tasks);
+    server.release();
+    for (index, (_, code, status)) in cases.iter().enumerate() {
+        let result = &results[&format!("app_status{index}")];
+        assert_eq!(result.error_type(), Some(*code), "case {index}");
+        assert_eq!(result.get("http_status"), *status, "case {index}");
+        assert_eq!(
+            parse(result.get("result").expect("a result object"))["error_type"],
+            *code
+        );
+        for (name, value) in result.fields() {
+            assert!(
+                !value.contains("SECRET"),
+                "case {index}: field `{name}` holds the query"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_error_result_over_the_limits_keeps_its_code_and_drops_its_extra_fields() {
+    let server = file_server();
+    let options = r#"{"format":1,"definitions":[{"id":"pdq-v1"}]}"#;
+    let url = server.url("/status/404");
+    let task = task("app_big", &pairs(&[("image_url", &url), ("options", options)]));
+    let mut config = config_with(&server);
+    // Room for the task and a bare error, not for the result object beside it...
+    config.worker.limits.max_entry_bytes = 450;
+    let results = serve_all(config, &[task]);
+    let result = &results["app_big"];
+    assert_eq!(result.error_type(), Some("url_expired"));
+    assert_eq!(result.get("result"), None, "the result object was dropped");
+    assert_eq!(
+        result.get("http_status"),
+        None,
+        "dropped with it, as the README says it may be"
+    );
 }
 
 #[test]

@@ -309,8 +309,9 @@ kind of images, the edits they go through, the length of the texts and how they'
 crate makes no accuracy claim. Measure a threshold on a labelled sample of your own data, for each
 algorithm you use.
 
-For 256-bit hashes, scale your expectations: two unrelated images sit around 128 bits apart, give
-or take about 8, where 64-bit hashes sit around 32. For PDQ, Meta suggests starting at a distance
+For 256-bit hashes, scale your expectations: in the middle of the spread, two unrelated images sit
+around 128 bits apart, give or take about 8, where 64-bit hashes sit around 32. A collection of
+similar subjects has a low tail well below that (see the measurements below). For PDQ, Meta suggests starting at a distance
 of 31 or less, and discarding hashes whose quality is 49 or less, which are mostly noise; both are
 starting points from their own data, not guarantees. blockhash publishes no threshold.
 
@@ -324,6 +325,16 @@ had placed close together. In a second review of 210 pairs chosen by `pdq-v1` di
 pairs at 64 bits or under were unrelated images, against 30 of 38 at 74 to 80; a distance of 31
 found about half of the true matches and 64 about four fifths. Both are small and selected
 samples: measure on your own data before choosing a threshold.
+
+Two more measurements, on 355 photographs from two open collections and JPEG thumbnails made from
+them. **A resized copy drifts, and small ones drift far.** Under `pdq-v1`, a thumbnail of 500 pixels
+on its long side sat a median of 8 bits from its original (99th percentile 24; one of the 355 at 42,
+over Meta's 31); at 800 pixels and up the median was 4 and none was over 31; at 250 and 128 pixels
+the medians were 20 and 18, and 12 and 19 of the 355 were over 31. So originals and thumbnails of
+500 pixels and more can be compared at 31 with a small loss; compare smaller thumbnails with each
+other, or at a threshold measured for them. **Unrelated pictures are not always near 128.** Among
+those 355 photographs, 1% of the pairs of distinct pictures sat at 108 bits or less, and the
+closest pair at 66. These are one collection's figures, not a rule: measure on your own data.
 
 ## Limits
 
@@ -583,6 +594,12 @@ refused before decoding or decode within the limit, and, in a binary of its own 
 byte allocated, files whose screen is over the side limit carrying tens of megabytes of metadata,
 which must be refused before the decoder reads any of it. The first run checks that, without the
 feature, a GIF is the same error as before.
+
+## Changes in 0.2.4
+
+README only: "Choosing a threshold" adds two measured statements, how far a thumbnail's `pdq-v1`
+hash drifts from its original's at each size, and how close unrelated photographs of similar
+subjects can sit. No definition, output, error or dependency changed.
 
 ## Changes in 0.2.3
 

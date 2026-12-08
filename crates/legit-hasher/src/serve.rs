@@ -76,7 +76,8 @@ pub use events::{
 pub(crate) use fetch::url_host;
 pub use fetch::{
     DEFAULT_CONNECT_RETRIES, DEFAULT_CONNECT_TIMEOUT, DEFAULT_FETCH_TIMEOUT, DEFAULT_IDLE_CONNECTIONS,
-    DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_REDIRECTS, DEFAULT_USER_AGENT, FetchError, FetchPolicy, Fetched, Fetcher, redact,
+    DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_REDIRECTS, DEFAULT_USER_AGENT, FetchError, FetchFailure, FetchPolicy, Fetched,
+    Fetcher, redact,
 };
 #[cfg(unix)]
 pub use socket::{
