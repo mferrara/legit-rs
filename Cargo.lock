@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "legit-hasher"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "image",
  "legit-hasher",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "legit-hashes"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "image",
  "legit-hashes",

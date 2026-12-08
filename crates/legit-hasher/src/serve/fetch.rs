@@ -732,6 +732,55 @@ impl fmt::Display for FetchError {
 
 impl std::error::Error for FetchError {}
 
+/// Why a fetch failed, and the HTTP status that refused it when the fetch ended on one: what
+/// [`Fetcher::fetch_with_status`] returns.
+///
+/// `status` is the status of the last answer the fetch got, when that answer isn't `2xx`: after
+/// any redirects followed, or the redirect itself when it wasn't followed. It's `None` when the
+/// fetch failed with no such answer: a URL refused, no host, no connection, a timeout, a body cut
+/// short or over the cap.
+///
+/// ```
+/// use legit_hasher::serve::{FetchPolicy, Fetcher};
+///
+/// let fetcher = Fetcher::new(FetchPolicy::new());
+/// // No host is allowed, so the URL is refused before any request: there is no status.
+/// let failure = fetcher.fetch_with_status("https://images.example.com/a.jpg").unwrap_err();
+/// assert_eq!(failure.error.code.as_str(), "host_not_allowed");
+/// assert_eq!(failure.status, None);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FetchFailure {
+    /// The code and message, as [`Fetcher::fetch`] returns them.
+    pub error: FetchError,
+    /// The HTTP status the fetch ended on, when it ended on one that isn't `2xx`.
+    pub status: Option<u16>,
+}
+
+impl FetchFailure {
+    fn refused(code: RequestError, message: String, status: u16) -> Self {
+        Self {
+            error: FetchError::new(code, message),
+            status: Some(status),
+        }
+    }
+}
+
+impl From<FetchError> for FetchFailure {
+    fn from(error: FetchError) -> Self {
+        Self { error, status: None }
+    }
+}
+
+impl fmt::Display for FetchFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.error, f)
+    }
+}
+
+impl std::error::Error for FetchFailure {}
+
 /// A refusal by the policy, carried through the HTTP client as its error.
 #[derive(Debug)]
 struct Refusal(String);
@@ -1075,13 +1124,29 @@ impl Fetcher {
     /// `host_not_allowed` for a scheme, a user or password over plain `http`, a host, a port or a
     /// resolved address the policy refuses, checked before connecting and again on every
     /// redirect; `too_large` for a body over the cap, from its `Content-Length` or while it's
-    /// read, never holding more than the cap; `url_expired` for `401` or `403`; and
-    /// `download_failed` for any other failure: no such host, no connection, a timeout, a
-    /// redirect past [`FetchPolicy::max_redirects`], another status that isn't `2xx`, or a body
-    /// cut short. No message holds the URL's query string, user or password, and none names an
-    /// address the host resolved to: a failure to connect counts the addresses and attempts
-    /// tried.
+    /// read, never holding more than the cap; `url_expired` for `401` or `403` (a credential
+    /// refused: a presigned URL that has expired or was never valid) and for `404` or `410` (no
+    /// object at the URL, or one gone for good); and `download_failed` for any other failure: no
+    /// such host, no connection, a timeout, a redirect past [`FetchPolicy::max_redirects`],
+    /// another status that isn't `2xx`, or a body cut short. No message holds the URL's query
+    /// string, user or password, and none names an address the host resolved to: a failure to
+    /// connect counts the addresses and attempts tried.
+    ///
+    /// [`fetch_with_status`](Self::fetch_with_status) fails the same way and also gives the HTTP
+    /// status a refused answer carried, which tells `401` and `403` from `404` and `410`.
     pub fn fetch(&self, url: &str) -> Result<Fetched, FetchError> {
+        self.fetch_with_status(url).map_err(|failure| failure.error)
+    }
+
+    /// Fetch `url` as [`fetch`](Self::fetch) does, and on a failure give the HTTP status the
+    /// fetch ended on as well, when it ended on one that isn't `2xx`.
+    ///
+    /// # Errors
+    ///
+    /// A [`FetchFailure`]: the [`FetchError`] [`fetch`](Self::fetch) returns, and its `status`
+    /// when the last answer the fetch got was a status that isn't `2xx`, a redirect not followed
+    /// included. A failure with no such answer has none.
+    pub fn fetch_with_status(&self, url: &str) -> Result<Fetched, FetchFailure> {
         let started = Instant::now();
         let deadline = started + self.policy.timeout;
         let mut uri: Uri = url
@@ -1109,7 +1174,7 @@ impl Fetcher {
                     ),
                     most => format!("`{shown}` redirected more than {most} times"),
                 };
-                return Err(FetchError::new(RequestError::DownloadFailed, message));
+                return Err(FetchFailure::refused(RequestError::DownloadFailed, message, status));
             }
             let next = response
                 .headers()
@@ -1117,9 +1182,10 @@ impl Fetcher {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|location| redirect_target(&uri, location))
                 .ok_or_else(|| {
-                    FetchError::new(
+                    FetchFailure::refused(
                         RequestError::DownloadFailed,
                         format!("`{shown}` redirected to a URL that couldn't be followed"),
+                        status,
                     )
                 })?;
             // Dropped unread: the redirect's body is never read, and its connection is closed...
@@ -1131,17 +1197,33 @@ impl Fetcher {
         match status {
             200..=299 => {}
             401 | 403 => {
-                return Err(FetchError::new(
+                return Err(FetchFailure::refused(
                     RequestError::UrlExpired,
                     format!(
                         "`{shown}` answered `{status}`: its signature has expired or isn't valid, or, for a URL with no signature, the object is gone or not public"
                     ),
+                    status,
+                ));
+            }
+            404 => {
+                return Err(FetchFailure::refused(
+                    RequestError::UrlExpired,
+                    format!("`{shown}` answered `404`: there is no object at this URL"),
+                    status,
+                ));
+            }
+            410 => {
+                return Err(FetchFailure::refused(
+                    RequestError::UrlExpired,
+                    format!("`{shown}` answered `410`: the object is gone for good"),
+                    status,
                 ));
             }
             _ => {
-                return Err(FetchError::new(
+                return Err(FetchFailure::refused(
                     RequestError::DownloadFailed,
                     format!("`{shown}` answered `{status}`"),
+                    status,
                 ));
             }
         }
@@ -1154,7 +1236,7 @@ impl Fetcher {
         if let Some(length) = length
             && length > max
         {
-            return Err(too_large(&shown, max));
+            return Err(too_large(&shown, max).into());
         }
         let mut bytes = Vec::with_capacity(usize::try_from(length.unwrap_or(0)).unwrap_or(0));
         // Read to its end, the connection goes back to the pool...

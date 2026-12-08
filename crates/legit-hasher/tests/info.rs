@@ -247,7 +247,7 @@ fn a_runner_built_with_the_0_1_7_fields_still_compiles_and_serializes_its_decode
             read.hashes.as_str(),
             read.decoder.as_str()
         ),
-        ("legit-hasher", env!("CARGO_PKG_VERSION"), "0.2.3", "image 0.25.10")
+        ("legit-hasher", env!("CARGO_PKG_VERSION"), "0.2.4", "image 0.25.10")
     );
 }
 

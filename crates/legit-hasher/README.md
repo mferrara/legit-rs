@@ -99,7 +99,7 @@ echo '{"id": "cat", "path": "cat.jpg", "options": {"format": 1, "definitions": [
 ```
 
 ```json
-{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.9","hashes":"0.2.3","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
+{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.10","hashes":"0.2.4","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
 ```
 
 Store each `value` as it is: it names its definition and parses back with `legit-hashes`. (Long
@@ -183,7 +183,7 @@ frame doesn't cover is transparent black, and the background colour the file nam
 A result for an animated GIF of three frames, from a build with the `gif` feature:
 
 ```json
-{"format":1,"id":"loop","line":1,"status":"success","width":48,"height":32,"source":{"bytes":3266,"sha1":"f02f57391813190bffc0e483442f17e723b824ff"},"decode":{"format":"gif","frames":3,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.9","hashes":"0.2.3","decoder":"image 0.25.10","decoders":{"gif":"gif 0.14.2","jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"pdq-v1","value":"pdq-v1:59cfa56052afa56052afa5300ffaf0350feaf035a3601bca5a9f50355a9f7035","quality":100},{"id":"perceptual-v1","value":"perceptual-v1:d4567c567ca90356"}]}
+{"format":1,"id":"loop","line":1,"status":"success","width":48,"height":32,"source":{"bytes":3266,"sha1":"f02f57391813190bffc0e483442f17e723b824ff"},"decode":{"format":"gif","frames":3,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.10","hashes":"0.2.4","decoder":"image 0.25.10","decoders":{"gif":"gif 0.14.2","jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"pdq-v1","value":"pdq-v1:59cfa56052afa56052afa5300ffaf0350feaf035a3601bca5a9f50355a9f7035","quality":100},{"id":"perceptual-v1","value":"perceptual-v1:d4567c567ca90356"}]}
 ```
 
 One decode serves every image definition in a request. With `pdq-v1` or `blockhash-v1` the file is
@@ -260,7 +260,7 @@ Each entry of `hashes` is one of:
 A complete error line:
 
 ```json
-{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.9","hashes":"0.2.3","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}}}
+{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.10","hashes":"0.2.4","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}}}
 ```
 
 ### Damaged files
@@ -398,7 +398,7 @@ go on.
 ```json
 {
   "format": 1,
-  "runner": {"name": "legit-hasher", "version": "0.1.9", "hashes": "0.2.3", "decoder": "image 0.25.10",
+  "runner": {"name": "legit-hasher", "version": "0.1.10", "hashes": "0.2.4", "decoder": "image 0.25.10",
              "decoders": {"jpeg": "zune-jpeg 0.5.15", "png": "png 0.18.1"}},
   "definitions": [
     {"id": "pdq-v1", "input": "rgba", "bits": 256, "returns": ["value", "quality", "chunk_keys"], "parameters": ["chunk_keys"]},
@@ -645,7 +645,7 @@ The result is a flat map: `task_id` `app_1`, `status` `success`, the echoed `mod
 `model_id`, `task_name` and `model_name`, `worker_id`, `processing_ms`, and `result`:
 
 ```json
-{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.9","hashes":"0.2.3","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
+{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.10","hashes":"0.2.4","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
 ```
 
 `legit-streams`' `producer` example sends tasks of this kind from Rust too.
@@ -703,6 +703,14 @@ writes, without `line`. The envelope's `status` is the object's `status`:
   says `no_source` or `invalid_request`), `unsupported_model`, `max_deliveries_exceeded` and
   `unsupported_version`.
 - A URL source adds `download_failed`, `url_expired` and `host_not_allowed`, below.
+- An error from a fetch that ended on an HTTP status that isn't `2xx` carries one more field of
+  this worker's own beside `error_type`, `error` and `result`: `http_status`, that status in
+  decimal digits, such as `"404"`. It's the status of the last answer, after any redirects
+  followed, or of a redirect not followed. It is present only on such a refused status: a fetch
+  that got no HTTP answer (no host, no connection, a timeout, a host refused, a body cut short or
+  over the cap) has no `http_status` at all, never an empty one. The contract doesn't list it, and
+  a result over the worker's size limits drops it with `result`, keeping its code and error: read
+  it when it's there, and don't require it.
 
 `worker_id` is the worker's consumer name and `processing_ms` the time the task took. With
 `serve --timings`, the result object carries `timings` as `run --timings` writes them, a URL's
@@ -896,7 +904,8 @@ guarantees were checked against:
 What a result and a log line hold: a URL's query string, user and password are never in a result
 or a log line, any of which may be a signed credential; ids, paths, the host, the model fields and
 the values of options that were refused are. A result names a URL by its scheme, host, port and
-path, and the worker's log line for a failed fetch names the stream entry, the code and the host.
+path, and the worker's log line for a failed fetch names the stream entry, the code, the host and,
+when the fetch ended on one, the HTTP status.
 So don't put a secret in a path, an id or a model field. The HTTP client's own `log` records, which
 name whole URLs at `debug`, are never written: `serve` installs no bridge from the `log` crate.
 
@@ -905,15 +914,17 @@ A fetch's failure is one of these codes:
 | Code | Meaning |
 |---|---|
 | `host_not_allowed` | The scheme, a user or password over `http`, the host, the port or an address it resolves to is refused, at the start or on a redirect. A setting of the worker, so the same task fails again: fix the allowlist or the URL. |
-| `url_expired` | The server answered `401` or `403`: a presigned URL that has expired, or one that was never valid. Send a fresh URL. For a URL with no signature it means the object is gone or not public, and sending the same URL again will fail the same way. |
-| `download_failed` | No such host, no connection, a timeout, a redirect not followed or one too many, another status that isn't `2xx`, or a body cut short. A failure before any request was written is retried once first, whatever its kind. |
+| `url_expired` | The server answered `401`, `403`, `404` or `410`, and sending the same URL again will fail the same way. `401` or `403` is a credential refused: a presigned URL that has expired, or one that was never valid, so send a freshly signed URL; for a URL with no signature it means the object is gone or not public. `404` is no object at the URL and `410` one gone for good: a fresh signature won't bring it back. The result's `http_status` tells which. |
+| `download_failed` | No such host, no connection, a timeout, a redirect not followed or one too many, another status that isn't `2xx` (such as `400`, `429` or `500`), or a body cut short. A failure before any request was written is retried once first, whatever its kind. |
 | `too_large` | The body is over `--max-fetch-bytes`. |
 | `invalid_request` | The value isn't an absolute URL. |
 
 What a caller should send again: a `download_failed` task, a bounded number of times, with a pause,
 since the worker has already tried its connect once more. `url_expired` and `host_not_allowed` are
-final for the task as sent: send a fresh URL for the first, and nothing until the allowlist or the
-URL changes for the second.
+final for the task as sent. A `url_expired` no longer always means "sign again": with an
+`http_status` of `401` or `403`, send a freshly signed URL; with `404` or `410`, the original is
+missing, so stop, or look for it under another key. For the second, send nothing until the
+allowlist or the URL changes.
 
 Give every worker on a group the same allowlist: any worker may take any task.
 
@@ -1000,7 +1011,7 @@ read, such as a metrics agent or a status page, without parsing the log. Without
 is written.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.9","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":10886,"waiting_exact":false,"pending":64,"length":10950}}
+{"format":1,"program":"legit-hasher","version":"0.1.10","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":10886,"waiting_exact":false,"pending":64,"length":10950}}
 ```
 
 Every count is since the worker started.
@@ -1108,7 +1119,7 @@ times. The log has no line per task, and gets none. Without the flag nothing is 
 nothing is recorded.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.9","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
+{"format":1,"program":"legit-hasher","version":"0.1.10","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
 ```
 
 | Field | What it is |
@@ -1300,7 +1311,7 @@ the order they are installed. It doesn't repeat what
 The names are examples: the allowed host `images.example.com`, the Redis unit `streams-redis` on
 port 6390, the private address `192.0.2.10`, the events group `legit-hasher-events`. The commands
 are for Debian and Ubuntu, run as root, from the crate's own directory: `cargo install` (below)
-leaves its source in cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hasher-0.1.9/`.
+leaves its source in cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hasher-0.1.10/`.
 `legit-hamming` ships the same two Redis files, and one Redis may serve both kinds of worker.
 
 ### Redis
@@ -1359,7 +1370,7 @@ been written or tested yet.
 ### Installing the program
 
 ```sh
-cargo install --locked legit-hasher --version 0.1.9 --features serve --root /usr/local
+cargo install --locked legit-hasher --version 0.1.10 --features serve --root /usr/local
 ```
 
 Keep the release before it for a rollback: for example, install each release under its own
@@ -1553,7 +1564,9 @@ line of it; `Info::detect` backs `info`. With the `serve` feature, `serve::Serve
 on any `legit_streams::Streams`, the in-memory double included, and `serve::Fetcher` is the URL
 client with its `FetchPolicy`, whose `check_url` says whether a URL would be fetched, without
 fetching it: it checks the scheme, a user or password over plain `http`, the host and the port. The
-addresses a host resolves to are checked only when it's fetched. `serve::StatsFile` and
+addresses a host resolves to are checked only when it's fetched. `Fetcher::fetch` fails with a
+`FetchError`, its code and message; `Fetcher::fetch_with_status` fails the same way with a
+`FetchFailure`, which adds the HTTP status a refused answer carried. `serve::StatsFile` and
 `serve::EventsFile` write the two files, and `serve::Server::start_with_events` starts a server that
 records each answered task for the second.
 
@@ -1644,6 +1657,21 @@ and user, and takes back only one whose response was read to its end. No test re
 machine.
 
 ## Changes
+
+### 0.1.10
+
+**Changed: `404` and `410` are `url_expired`**, where they were `download_failed`, as the stream
+contract has them: the same URL will fail again. Their message says the object isn't there or is
+gone for good, not that a signature has expired; `401` and `403` are as before, and every other
+status that isn't `2xx`, a redirect not followed included, is still `download_failed`. A caller
+that sent a fresh signature on every `url_expired` should now read `http_status` first.
+
+New: an error result from a fetch that ended on such a status carries `http_status`, the status in
+decimal digits, beside `error_type`, `error` and `result`; a failure with no HTTP answer has none.
+The log line of a failed fetch gains the status too. For a library user,
+`Fetcher::fetch_with_status` returns the new `FetchFailure`, a `FetchError` and the status;
+`Fetcher::fetch` and `FetchError` are unchanged. Built with `legit-hashes` 0.2.4, so
+`runner.hashes` reads `0.2.4`; no hash changed. The format stays `1`.
 
 ### 0.1.9
 

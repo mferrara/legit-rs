@@ -29,10 +29,14 @@ pub enum RequestError {
     /// The runner failed while handling the request, such as a panic. Report it as a bug.
     Internal,
     /// An `image_url` source couldn't be fetched: the host didn't answer, answered with an error
-    /// status, took too long, or redirected too often. Only `serve` fetches URLs.
+    /// status other than those of [`UrlExpired`](Self::UrlExpired), took too long, or redirected
+    /// too often. Only `serve` fetches URLs.
     DownloadFailed,
-    /// The server refused an `image_url`'s credential, with `401` or `403`: a presigned URL that
-    /// has expired, or one that was never valid. A fresh URL may succeed.
+    /// The server answered an `image_url` with `401` or `403`, a credential refused (a presigned
+    /// URL that has expired, or one that was never valid), or with `404` or `410`, no object at
+    /// the URL or one gone for good. The same URL will fail again: a freshly signed URL may
+    /// succeed after `401` or `403`, while after `404` or `410` the object is missing. A `serve`
+    /// result carries the status as `http_status`, which tells the two apart.
     UrlExpired,
     /// The worker's allowlist refuses an `image_url`: its host isn't listed, it resolves to an
     /// address the worker doesn't reach, or it's plain `http` where only `https` is allowed.
@@ -122,7 +126,7 @@ pub struct Runner {
     pub name: &'static str,
     /// The runner's version.
     pub version: &'static str,
-    /// The exact `legit-hashes` release it was built with, such as `0.2.3`. Definitions never
+    /// The exact `legit-hashes` release it was built with, such as `0.2.4`. Definitions never
     /// change within one, or ever.
     pub hashes: &'static str,
     /// The crate the runner decodes through and its exact release, such as `image 0.25.10`. It
@@ -180,7 +184,7 @@ pub struct Decoders {
 pub const RUNNER: Runner = Runner {
     name: "legit-hasher",
     version: env!("CARGO_PKG_VERSION"),
-    hashes: "0.2.3",
+    hashes: "0.2.4",
     decoder: "image 0.25.10",
 };
 

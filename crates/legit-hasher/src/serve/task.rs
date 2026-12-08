@@ -95,6 +95,10 @@ impl legit_streams::Handler for Handler {
     }
 }
 
+/// Why a task's source couldn't be had: the code, the message, and the HTTP status a fetch ended
+/// on when it ended on a refused one.
+type SourceFailure = (RequestError, String, Option<u16>);
+
 /// A successful reply, and whether its result object holds a failed definition.
 struct Answer {
     reply: Reply,
@@ -219,7 +223,10 @@ impl Handler {
         // still runs when the grace ends, the worker releases.
         let (source, read_us) = match self.source(task, name, context) {
             Ok(source) => source,
-            Err((code, message)) => return Err(request_failure(&Outcome::error(Some(id), code, message), None)),
+            Err((code, message, status)) => {
+                let failure = request_failure(&Outcome::error(Some(id), code, message), None);
+                return Err(with_status(failure, status));
+            }
         };
         let request = Request { id, source, options };
         let mut outcome = hash(&request, self.shared.settings);
@@ -237,20 +244,19 @@ impl Handler {
         })
     }
 
-    /// The task's source, and for a URL how long the fetch took, in microseconds.
-    fn source(
-        &self,
-        task: &Task,
-        name: &str,
-        context: &Context,
-    ) -> Result<(Source, Option<u64>), (RequestError, String)> {
+    /// The task's source, and for a URL how long the fetch took, in microseconds; or the code and
+    /// message it failed with, and the HTTP status a fetch ended on when it ended on a refused
+    /// one.
+    fn source(&self, task: &Task, name: &str, context: &Context) -> Result<(Source, Option<u64>), SourceFailure> {
         let value = task.get(name).unwrap_or_default();
         match name {
             "text_data" => Ok((Source::Text(value.to_owned()), None)),
-            "image_data" => inline_bytes("image_data", value).map(|bytes| (Source::Bytes(bytes), None)),
+            "image_data" => inline_bytes("image_data", value)
+                .map(|bytes| (Source::Bytes(bytes), None))
+                .map_err(|(code, message)| (code, message, None)),
             _ => {
                 let counters = &self.shared.counters;
-                match self.shared.fetcher.fetch(value) {
+                match self.shared.fetcher.fetch_with_status(value) {
                     Ok(fetched) => {
                         counters.fetched.fetch_add(1, Ordering::Relaxed);
                         counters
@@ -259,15 +265,17 @@ impl Handler {
                         let read_us = u64::try_from(fetched.elapsed.as_micros()).unwrap_or(u64::MAX);
                         Ok((Source::Bytes(fetched.bytes), Some(read_us)))
                     }
-                    Err(error) => {
-                        // The entry id, the code and the URL's host: never its path, query or user...
+                    Err(failure) => {
+                        // The entry id, the code, the URL's host and the status when there is one:
+                        // never its path, query or user...
                         tracing::warn!(
                             entry = %context.entry_id(),
-                            error_type = error.code.as_str(),
+                            error_type = failure.error.code.as_str(),
                             host = %super::url_host(value),
+                            http_status = failure.status,
                             "An image_url couldn't be fetched"
                         );
-                        Err((error.code, error.message))
+                        Err((failure.error.code, failure.error.message, failure.status))
                     }
                 }
             }
@@ -283,6 +291,15 @@ fn request_failure(outcome: &Outcome, contract_code: Option<&str>) -> Failure {
         .or_else(|| outcome.error_type.map(RequestError::as_str))
         .unwrap_or(RequestError::Internal.as_str());
     Failure::new(code, outcome.error.clone().unwrap_or_default()).field("result", outcome.to_json())
+}
+
+/// The error answer of a fetch that ended on a refused HTTP status, with that status as the
+/// result's `http_status`, in decimal digits; unchanged when it had no status.
+fn with_status(failure: Failure, status: Option<u16>) -> Failure {
+    match status {
+        Some(status) => failure.field("http_status", status.to_string()),
+        None => failure,
+    }
 }
 
 /// Compare a pair, as `legit-hasher distance` compares one line.
