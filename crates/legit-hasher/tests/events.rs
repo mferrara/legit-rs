@@ -862,6 +862,11 @@ fn the_flags_mistakes_are_refused_before_anything_runs() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert_eq!(run.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains("Hashing worker started"), "{stderr}");
+    assert!(stderr.contains(r#""kind":"hash""#), "{stderr}");
+    // The kind logged is the one configured...
+    let run = serve(&["--kind", "thumbs"]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains(r#""kind":"thumbs""#), "{stderr}");
     // The writer's first document and its last, after the workers stopped...
     let document = read_document(Path::new(events));
     assert_eq!(document["state"], "stopped", "{document}");

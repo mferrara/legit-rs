@@ -150,7 +150,9 @@ pub(crate) mod scalar {
     #[inline(always)]
     pub(crate) fn scan256(columns: [&[u64]; 4], query: [u64; 4], radius: u32, base: u32, out: &mut Vec<Hit>) {
         let [a, b, c, d] = columns;
-        for (position, (((&a, &b), &c), &d)) in (base..).zip(a.iter().zip(b).zip(c).zip(d)) {
+        // `..=u32::MAX`, not `..`: a range from `base` would overflow taking the position after
+        // the last one there is, which a set of 2³² − 1 records reaches...
+        for (position, (((&a, &b), &c), &d)) in (base..=u32::MAX).zip(a.iter().zip(b).zip(c).zip(d)) {
             let distance = (a ^ query[0]).count_ones()
                 + (b ^ query[1]).count_ones()
                 + (c ^ query[2]).count_ones()
@@ -172,12 +174,34 @@ pub(crate) mod scalar {
         out: &mut Vec<Hit>,
     ) {
         let width = query.len();
-        for (position, record) in (base..).zip(words.chunks_exact(stride)) {
+        for (position, record) in (base..=u32::MAX).zip(words.chunks_exact(stride)) {
             let value = &record[offset..offset + width];
             let distance: u32 = value.iter().zip(query).map(|(a, b)| (a ^ b).count_ones()).sum();
             if distance <= radius {
                 out.push(Hit { position, distance });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Hit, scalar};
+
+    #[test]
+    fn a_scan_ending_at_the_last_position_there_is_numbers_it_without_overflowing() {
+        // Four records whose last is at position 2³² − 2, the last of a set of 2³² − 1 records: the
+        // position after it is u32::MAX, which a range from `base` would step past...
+        let base = u32::MAX - 4;
+        let column = [0u64, 1, 3, 7];
+        let mut hits = Vec::new();
+        scalar::scan256([&column; 4], [0; 4], 256, base, &mut hits);
+        let positions: Vec<u32> = hits.iter().map(|hit: &Hit| hit.position).collect();
+        assert_eq!(positions, [base, base + 1, base + 2, base + 3]);
+        let words: Vec<u64> = column.iter().flat_map(|&value| [value, value]).collect();
+        let mut hits = Vec::new();
+        scalar::scan_interleaved(&words, 2, 1, &[0], 64, base, &mut hits);
+        assert_eq!(hits.last().map(|hit| hit.position), Some(u32::MAX - 1));
+        assert_eq!(hits.len(), 4);
     }
 }

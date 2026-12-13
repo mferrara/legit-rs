@@ -13,6 +13,19 @@ use crate::streams::{Streams, expire_seconds};
 /// How many idle connections a [`RedisStreams`] keeps for reuse.
 const MAX_IDLE_CONNECTIONS: usize = 16;
 
+/// Whether `url`'s scheme is one the `redis` crate reads as TLS, `rediss` or `valkeys`.
+fn asks_for_tls(url: &str) -> bool {
+    url.trim_start()
+        .split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("rediss") || scheme.eq_ignore_ascii_case("valkeys"))
+}
+
+/// Whether the `redis` crate was built with TLS: without a TLS feature, it refuses every `rediss://`
+/// URL as it parses it, a plain one included.
+fn tls_built_in() -> bool {
+    redis::Client::open("rediss://127.0.0.1").is_ok()
+}
+
 /// [`Streams::renew_lease`] on the server. Redis runs a script with no other command in between,
 /// so no `XAUTOCLAIM` can land between the owner check and the `XCLAIM`. `KEYS[1]` is the task
 /// stream; `ARGV` is the group, the consumer and the entry id. It answers 1 when renewed (pending
@@ -78,13 +91,22 @@ struct Inner {
 
 impl RedisStreams {
     /// A handle on the server at `url`, such as `redis://127.0.0.1:6379/0` or
-    /// `rediss://:password@host:6380`. No connection is made until the first command. Connecting,
-    /// and each command beyond any `BLOCK` it asks for, time out after 30 s; see
-    /// [`RedisStreams::timeout`].
+    /// `redis://:password@host:6379`, or a Unix socket, `unix:///run/redis.sock`. No connection is
+    /// made until the first command. Connecting, and each command beyond any `BLOCK` it asks for,
+    /// time out after 30 s; see [`RedisStreams::timeout`].
+    ///
+    /// TLS: this crate turns on no TLS feature of the `redis` crate. In a build where nothing else
+    /// does, a `rediss://` URL is refused here, and the error says that TLS isn't built in. In a
+    /// build where another dependency turns one on, the URL is accepted and the connection uses
+    /// TLS; this crate's tests don't cover that build. The `redis` crate at 1.8.3, the version this
+    /// crate is tested with, never connects without TLS for a `rediss://` URL: it connects over TLS
+    /// or refuses. A local tunnel that terminates TLS, reached with a `redis://` URL, works in any
+    /// build.
     ///
     /// # Errors
     ///
-    /// [`Error::Redis`] when `url` isn't a Redis URL. The message doesn't repeat the URL.
+    /// [`Error::Redis`] when `url` isn't a Redis URL, or asks for TLS in a build without it. The
+    /// message doesn't repeat the URL.
     ///
     /// ```
     /// use legit_streams::RedisStreams;
@@ -93,8 +115,15 @@ impl RedisStreams {
     /// assert!(RedisStreams::open("not a url").is_err());
     /// ```
     pub fn open(url: &str) -> Result<Self> {
-        let client =
-            redis::Client::open(url).map_err(|_| Error::Redis("the URL isn't a valid Redis URL".to_owned()))?;
+        let client = redis::Client::open(url).map_err(|_| {
+            let message = if asks_for_tls(url) && !tls_built_in() {
+                "the URL asks for TLS, which isn't built in: no TLS feature of the `redis` crate is on in this build; \
+                 reach the server through a local tunnel that terminates TLS"
+            } else {
+                "the URL isn't a valid Redis URL"
+            };
+            Error::Redis(message.to_owned())
+        })?;
         Ok(Self {
             inner: Arc::new(Inner {
                 client,
@@ -840,6 +869,34 @@ mod tests {
     use crate::entry::{EntryId, GroupBacklog, Waiting};
     use crate::error::Error;
     use crate::streams::Streams;
+
+    #[test]
+    fn a_tls_url_refused_says_tls_and_never_repeats_the_url() {
+        // In a build with a TLS feature of the `redis` crate on, the URL is accepted; without one,
+        // it is refused, and the message says why...
+        for url in [
+            "rediss://:hunter2-secret@tls-host.example.com:6380/0",
+            "REDISS://user:hunter2-secret@tls-host.example.com",
+            "valkeys://:hunter2-secret@tls-host.example.com:6380",
+        ] {
+            match RedisStreams::open(url) {
+                Ok(_) => assert!(super::tls_built_in(), "{url} accepted without TLS"),
+                Err(Error::Redis(message)) => {
+                    assert!(!super::tls_built_in(), "{url}: {message}");
+                    assert!(message.contains("TLS"), "{message}");
+                    for secret in ["hunter2", "tls-host", "example", "6380"] {
+                        assert!(!message.contains(secret), "{message}");
+                    }
+                }
+                Err(error) => panic!("{url}: {error:?}"),
+            }
+        }
+        // ...and any other refusal keeps its own message.
+        let Err(Error::Redis(message)) = RedisStreams::open("http://:hunter2-secret@tls-host.example.com") else {
+            panic!("not a Redis URL");
+        };
+        assert_eq!(message, "the URL isn't a valid Redis URL");
+    }
 
     /// A command's arguments as text, the command's name first.
     fn args(cmd: &Cmd) -> Vec<String> {

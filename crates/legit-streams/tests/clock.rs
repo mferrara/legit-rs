@@ -36,3 +36,39 @@ fn the_system_clock_follows_real_time() {
 fn the_system_clock_cant_be_advanced() {
     Clock::system().advance(Duration::from_secs(1));
 }
+
+#[test]
+fn a_manual_clock_moves_past_a_deadline_between_two_milliseconds() {
+    use legit_streams::{MemoryStreams, Streams};
+
+    // A read blocking 1.5 ms waits for a deadline half a millisecond past a whole one...
+    let clock = Clock::manual(5_000);
+    let streams = MemoryStreams::with_clock(clock.clone());
+    let reading = std::thread::spawn({
+        move || {
+            streams.xread(
+                "tasks",
+                legit_streams::EntryId::ZERO,
+                1,
+                Some(Duration::from_micros(1_500)),
+            )
+        }
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    // ...which `advance` once rounded down to where the time already was, and looped for ever.
+    let advancing = std::thread::spawn({
+        let clock = clock.clone();
+        move || clock.advance(Duration::from_millis(10))
+    });
+    let started = std::time::Instant::now();
+    while !advancing.is_finished() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "advance spun on the deadline"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    advancing.join().expect("advance returned");
+    assert_eq!(clock.now_ms(), 5_010);
+    assert_eq!(reading.join().expect("the read returned"), Ok(Vec::new()));
+}

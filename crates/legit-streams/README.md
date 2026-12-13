@@ -15,6 +15,13 @@ commands, on a clock the test moves, makes all of it testable without a server.
 Rust 1.99 or newer, and Redis 6.2 or newer (`XAUTOCLAIM` arrived in 6.2). It has been run against
 Redis 8.0.5.
 
+TLS: this crate turns on no TLS feature of the `redis` crate. In a build where nothing else does,
+`RedisStreams::open` refuses a `rediss://` URL, and its error says that TLS isn't built in. In a
+build where another dependency turns one on, the URL is accepted and the connection uses TLS; this
+crate's tests don't cover that build. The `redis` crate at 1.8.3, the version this crate is tested
+with, never connects without TLS for a `rediss://` URL: it connects over TLS or refuses. A local
+tunnel that terminates TLS, reached with a `redis://` URL, works in any build.
+
 The Redis user a worker connects as needs, on its task stream, `xreadgroup`, `xautoclaim`,
 `xpending`, `xclaim`, `xack`, `xdel` and `xgroup`, plus `eval` (the lease renewal and release are
 server-side scripts that call `xpending` and `xclaim`), and `xadd` on the result streams. A fast
@@ -107,7 +114,8 @@ leases.
 
 **The task envelope.** A task is a flat map of string fields. A producer never repeats a field
 name; a reader may refuse an entry that does, or take the last occurrence, never the first. This
-crate refuses it (`Error::DuplicateField`). An empty value means the field is absent, unless the
+crate's envelopes refuse it (`Error::DuplicateField`); where the crate reads a raw entry, as
+`Entry::field` does, it takes the last. An empty value means the field is absent, unless the
 field says otherwise. `task_id`, `model_type`, `model_id`, `task_name` and `source` are required
 and not empty, of a producer and of a task a worker reads; `model_name` is required and may be
 empty; `v` is required of a producer. This crate's builder always writes all of them.
@@ -135,7 +143,8 @@ left pending:
   `invalid_task`, carrying the `task_id` exactly as it was sent, even one outside the rule, routed
   as any result is, and removes the task. It builds no key from that id.
 - When it has none, the worker logs it and removes it. This crate counts a `task_id` over 256
-  bytes, or one that isn't UTF-8, as none.
+  bytes, or one that isn't UTF-8, as none, and so is one too long for any error result within the
+  worker's limits (see below).
 
 The same answer, with its own error type, goes to a task refused for its version or its delivery
 count. These are the only reasons a worker answers a task without running it. The delivery count
@@ -143,17 +152,26 @@ comes first, before the envelope is read, so an entry that breaks a worker while
 stopped too: an unreadable entry past the delivery limit is answered `max_deliveries_exceeded`. A
 result reader takes such a result like any other: it requires only a non-empty `task_id`.
 
-When a worker answers a task whose `model_type`, `model_id` or `task_name` is missing, empty or
-over 256 bytes, it writes the literal `unknown` in its place, whether it ran the task or not. That
-alone is no reason to refuse a task. A result's `model_name` is never replaced: where nothing ran,
-it is the name the task asked for, which may be empty. The code stays `invalid_task` even when the
-fields the result echoes are over the worker's limits: optional echoes such as `metadata` are
-dropped and the three above become `unknown`, while `model_name` is kept as the task asked; it is
-emptied only when it alone is too large to carry. A handler's error is kept the same way, its code
-and message, its fields and echoes dropped as they must be. A handler's successful result over the
-limits becomes a `result_too_large` error; when even that doesn't fit, it's cut to its identity and
-error, with each echo over 1,024 bytes written as `unknown` and a `model_name` over 1,024 bytes
-emptied.
+When a worker answers a task whose `model_type`, `model_id` or `task_name` is missing, empty or over
+256 bytes, it writes the literal `unknown` in its place, whether it ran the task or not. That alone
+is no reason to refuse a task. A result's `model_name` is never replaced: where nothing ran, it is
+the name the task asked for, which may be empty. The code stays `invalid_task` even when the fields
+the result echoes are over the worker's limits: optional echoes such as `metadata` are dropped and
+the three above become `unknown`, while `model_name` is kept as the task asked; it is emptied only
+when it alone is too large to carry. A handler's error is kept the same way, its code and message,
+its fields and echoes dropped as they must be. A handler's successful result over the limits becomes
+a `result_too_large` error; when even that doesn't fit, it's cut to its identity and error, with
+each echo over 1,024 bytes written as `unknown` and a `model_name` over 1,024 bytes emptied. Last,
+an error whose message alone keeps it over the limits, whatever its path, has the message cut short
+on a character boundary and ending in ` [truncated]`, so the entry fits; when fewer than 12 bytes,
+the marker's length, are left for the message, it is cut without the marker, possibly to nothing.
+Its code is never cut. An error whose other fields alone are over the limits, such as a handler's
+error with an error type over them, becomes an `internal` error saying that its result doesn't fit,
+cut the same way. A worker never writes a result over its limits: it refuses, at start, limits that
+can't hold its own smallest error result, with a task id of 64 bytes, the longest a valid task has,
+its consumer name and 64 bytes of message (`Error::InvalidConfig`), so every task it runs has an
+answer that fits. Only a refusal carrying a longer task id can fit nowhere; it is removed
+unanswered, as above.
 
 **Reserved field names.** Names starting with `_` are reserved for whoever operates the Redis
 instance, and `requeue_count` and `requeued_at` for workers that put a task back. A producer
@@ -187,12 +205,20 @@ pending in the group (acknowledged or deleted, or the group itself is gone, `NOG
 pending for another consumer. A server may report a `NOGROUP` raised inside the script with the
 code `ERR` and the original error in the message; the crate reads `NOGROUP` in either place. A
 worker treats both causes the same: it stops at its next safe point, writes no result, and neither
-acknowledges nor deletes the entry. A renewal that gets another error reply or times out says
-nothing about the lease: the worker keeps working and tries again at the next interval. A worker
-also renews right before each try of writing a result and of acknowledging the task, retries
-included, and stops, writing and acknowledging nothing more, as soon as it knows the lease is
-lost. Reading the consumer's own history with `XREADGROUP … 0` isn't a renewal: it resets the idle
-time but counts a delivery on every read.
+acknowledges nor deletes the entry. Reading the consumer's own history with `XREADGROUP … 0` isn't
+a renewal: it resets the idle time but counts a delivery on every read.
+
+A renewal has three outcomes, which this crate keeps apart: renewed, lost, and unknown. A renewal
+that gets another error reply or times out is unknown: it says nothing about the lease, so the
+worker keeps working and tries again at the next interval. A worker renews right before its
+handler starts, and a lease found lost there means the handler doesn't start. It also renews
+right before each try of writing a result and of acknowledging the task, retries included, and
+stops, writing and acknowledging nothing more, as soon as it knows the lease is lost. When that
+renewal is unknown, it tries again, up to three more times, pausing a quarter of the time the
+lease has left (at most 1 s) between tries, and not at all once a whole claim threshold has
+passed since the lease was last renewed. When none of them answers, it goes ahead: a result
+written twice is better than one never written. It logs a warning with the entry id, and counts
+the task in `Report::lease_unknown`.
 
 **Claiming.** A worker claims entries whose worker died or stalled before it reads new ones. It
 claims only entries idle for at least the *claim threshold*, 300 s by default here, the contract's
@@ -232,7 +258,24 @@ can't kill them all. A worker that can't read an entry's delivery count runs it 
 
 **A lost group.** A worker whose read finds its group gone (`NOGROUP`) creates it again, from `0`,
 never from `$`: everything still in a task stream is unfinished work. Delivery counts start again
-with the new group.
+with the new group. A task answered and deleted is gone, and isn't delivered again. Every entry
+still in the stream is delivered again, at least once as results are: a task whose result was
+written but whose entry wasn't yet deleted is answered twice. An entry delivered to the worker
+that is still running it isn't started a second time by that worker: the delivery makes it that
+worker's own in the new group, and the worker renews its lease at once. When that renewal passes,
+the running handler holds the lease again, even when a renewal found it lost while the group was
+gone, and its result is written once. There are exceptions, in which the result is discarded: the
+handler has already been told the lease was lost (`Context::is_lease_lost` returned `true`, or
+`Context::checkpoint` failed for it), which is final for the run; the renewal at the delivery gets
+no answer after a loss was already found, since the heartbeat no longer renews a lost lease; or the
+delivery arrives after the run discarded its result and before the run ends. The entry then stays
+this worker's own in the new group, and the task runs again when a claim takes it: a claim
+threshold after the delivery, or at once when the handler abandoned the task and the release
+found the entry this worker's. With several workers on the group, a group made again can deliver
+a running entry to another worker: that worker runs it, and the first finds its lease lost and
+discards its result. A worker with no free slot doesn't read, so it learns that its group is gone
+from a renewal instead: the lease is lost, the running task's result is discarded, and the task
+runs again once the worker makes the group again and reads it.
 
 **Results.** When a task is done, the worker adds a result to the result stream, then
 acknowledges and deletes the task (`XACK` + `XDEL`), in that order. A result is a flat map too:
@@ -263,10 +306,14 @@ instance with a single application: with more than one application on an instanc
 must send `reply_to` and every worker must honour it. The application reads its stream with a
 consumer group, handles each result, then acknowledges and deletes it.
 
-**Results are at least once.** A crash between writing a result and acknowledging the task
-repeats the result rather than losing it, and `XACK` doesn't check the owner, so a worker that
-lost its lease without noticing (it stalled for a whole claim threshold after its last renewal)
-can still write a result and acknowledge. A consumer of results must be idempotent per `task_id`.
+**Results are at least once.** A worker writes a result, and acknowledges the task, only after a
+renewal right before passed, or after every renewal it tried there went unanswered. A task can
+still be answered twice, for example when a worker crashed between writing its result and
+acknowledging it; when a write that landed lost its reply on the way back and was tried again;
+when a worker stalled for a whole claim threshold between a renewal that passed and the step it
+guarded; when a worker went ahead with the lease's state unknown while another had claimed the
+task, which its report counts; or when a group made again delivered a task already answered, as
+above. `XACK` doesn't check the owner. A consumer of results must be idempotent per `task_id`.
 
 **The fast lane** carries tasks a caller waits for: a task stream of its own, `{kind}_tasks:fast`,
 a reply key per task, `results:{app}:{kind}:rpc:{task_id}`, and a deadline. [Fast lane](#fast-lane)
@@ -317,9 +364,11 @@ a reply token, and let each application write only its own task fields and read 
 result keys.
 
 **Credentials in payloads.** A payload may carry a URL with a credential in it, such as a presigned
-`audio_url`. A worker never logs payload values. This crate's own logs carry ids, stream and
-consumer names and the kinds of errors, never a field's value, and a `Task`'s `Debug` shows its
-field names, never their values; a handler should keep to the same rule.
+`audio_url`. A worker never logs payload values. This crate's own logs carry entry ids and task
+ids, stream and consumer names and the kinds of errors, and no other field's value: an
+`unsupported_version` error names a task's `v` only when it's a number of up to 9 digits. A
+`Task`'s `Debug` shows its field names and no value at all, not even the task id, since `Debug`
+output can end up anywhere; a handler should keep to the same rule.
 
 ## A worker
 
@@ -349,7 +398,7 @@ fn main() -> legit_streams::Result<()> {
     std::thread::sleep(std::time::Duration::from_secs(60));
     running.stop();
     let report = running.join()?;
-    println!("{} results, {} released", report.results, report.released.len());
+    println!("{} results, {} released", report.results, report.released_total);
     Ok(())
 }
 ```
@@ -364,6 +413,16 @@ the lease.
 A handler that returns `Failure::abandon` has its task released, as above: this crate's feature,
 allowed at any time, and counted against the task's delivery limit by the claim that follows.
 
+A worker reads an entry's delivery count before it starts the entry's thread. When no thread can
+be started, the entry is released, and the worker pauses before its next claim: 1 s, doubled for
+each such batch in a row, at most 30 s, and back to 1 s once a thread starts. The claim that takes
+the entry back counts a delivery, so a task that never gets a thread is answered
+`max_deliveries_exceeded` once past the limit, with no thread. An entry the worker already runs,
+delivered to it again by a claim or by a group made again, is never started a second time by that
+worker; [A lost group](#the-contract-in-a-page) says when its result is written.
+`Report::released` lists the latest 1,024 entries released (`RELEASED_KEPT`), so a worker that
+runs for a long time keeps a bounded list, and `Report::released_total` counts them all.
+
 On `stop`, the worker takes no new task and waits up to `shutdown_grace` for the tasks it runs. Any
 still running are released, and their late results are discarded. A released task can be claimed at
 once by another worker while the first handler is still running. A worker that releases or abandons
@@ -372,14 +431,22 @@ been released; where the work can't be interrupted, the task may run in two plac
 at-least-once delivery already requires a handler to tolerate. The worker then removes its consumer
 from the group if it owns nothing. Nothing is left that only an operator could recover.
 
+A stop doesn't interrupt the read loop. A read in progress finishes first, which takes up to
+`read_block`, and so do the entries it or a claim delivered: the loop reads each one's delivery
+count, and answers one past the delivery limit with its `max_deliveries_exceeded` error itself,
+with no thread. While the server doesn't answer, that answer's retries hold the stop too: up to
+`flush_attempts` tries of the write and then of the acknowledgement, with `flush_backoff` growing
+between them, each try after up to four lease renewals, and every command waiting up to the
+connection's timeout (`RedisStreams::timeout`, 30 s by default).
+
 ### Settings
 
 | `WorkerConfig` field | Default | What it does |
 |---|---|---|
-| `stream`, `group`, `consumer`, `result_stream` | (given) | Where tasks come from, who reads them, where results of tasks without a valid `reply_to` go |
+| `stream`, `group`, `consumer`, `result_stream` | (given) | Where tasks come from, who reads them, where results of tasks without a valid `reply_to` go; the result stream can't be the task stream |
 | `route_results_per_app` | `true` | Send a result to its task's valid `reply_to`; off, every result goes to `result_stream`. Turn it off only on an instance with a single application |
 | `concurrency` | 1 | Tasks run at once; each claim and read takes at most the slots free |
-| `read_block` | 5 s | How long one read waits; also the longest a stop waits for a read |
+| `read_block` | 5 s | How long one read waits; also the longest a stop waits for a read, though not for the entries it delivered (see above) |
 | `lease_heartbeat` | 60 s | How often each running task's lease is renewed; at most a third of `claim_idle` |
 | `claim_idle` | 300 s | The group's claim threshold; the same on every worker of the group |
 | `max_deliveries` | 3 | The last delivery a task runs on; past it, `max_deliveries_exceeded` |
@@ -622,14 +689,25 @@ and keep waiting until its timeout, as this crate's caller does, so a genuine re
 after a stray entry is still taken; a caller may instead give up at the first. Either way a stray
 entry alone ends as a timeout, never as a result. Once it has a reply, the caller deletes the key.
 
-**On a timeout** `call` returns `Error::Timeout`, having deleted its task from the stream, so no
-worker starts it, and its reply key. Nothing is left to wait for: the caller falls back, to a
-slower path or an error for its user. It doesn't send the task again, since its deadline has
-passed.
+**On a timeout** `call` returns `Error::Timeout`, having tried to delete its task from the stream,
+so no worker starts it, and its reply key. Both are best effort: a deletion that fails is logged,
+not retried. A worker that reads the task after its deadline deletes it unanswered, one that read
+it before answers on the key, and a reply nobody reads expires with the key. Nothing is left to
+wait for: the caller falls back, to a slower path or an error for its user. It doesn't send the
+task again, since its deadline has passed.
 
 **The worker** reads with a consumer group, as the bulk lane does, but never claims, leases,
-releases or retries: a fast task is answered once or not at all. An error, a panic or an envelope
-that isn't a task gets an error result, as in the bulk lane. A handler that abandons its task,
+releases or retries: a fast task is answered once or not at all. A group made again from `0` after
+`NOGROUP` delivers every fast entry still in the stream again. One delivered to the worker that is
+still running it isn't run a second time by that worker: the running handler answers it and
+acknowledges it in the new group. With several fast workers on the group, a group made again can
+deliver a running request to another worker, which runs it and replies too, since the fast lane
+has no lease; the caller still takes the first reply. One left in the stream by a worker that died
+or couldn't delete it is a new request again: past its deadline it's deleted unanswered, and
+otherwise it runs and is answered, which for a task already answered is a second reply. Its caller
+still takes one answer or none: the first reply on its key, which it then deletes, and a later
+reply lands on a key no caller reads, and expires. An error, a panic or an envelope that isn't a
+task gets an error result, as in the bulk lane. A handler that abandons its task,
 and a task no thread could be started for, get an `internal` error result, so the caller falls
 back at once rather than at its timeout. A worker asked to stop reads no more and answers what it
 has read, however long that takes, since a caller may still be waiting; a handler that checks
@@ -701,7 +779,7 @@ The crate's own `Error`, from every fallible call:
 | `TooLarge` | An entry over its `Limits` |
 | `InvalidEntryId` | An id that isn't `<ms>-<seq>` |
 | `StreamFull` | The task stream is at the producer's target depth |
-| `InvalidConfig` | Settings that can't work, such as a heartbeat over a third of the claim threshold, or a task stream named `results:…` or `dead:…` |
+| `InvalidConfig` | Settings that can't work, such as a heartbeat over a third of the claim threshold, a task stream named `results:…` or `dead:…`, a result stream that is the task stream, or limits too small for the worker's own smallest error result |
 | `Thread` | A worker thread couldn't be started |
 | `Timeout` | A fast-lane call got no reply in time; fall back |
 
@@ -764,9 +842,68 @@ server can answer nil: [A group's backlog](#a-groups-backlog) says when, as meas
 lag, then the estimate once the lag was nil, then an exact 0 once drained, and a `Worker` with four
 jobs was run beside it; no other command changed, and the rest wasn't run again. In the tests,
 `RedisStreams::group_backlog` with a lag, with a nil or missing one, and with `XLEN` refused runs
-against a stand-in server that records the commands it is sent.
+against a stand-in server that records the commands it is sent. For 0.1.5, the comparison of every
+command with the double and every worker and fast-lane scenario, the new ones included, were run
+again against Redis 8.0.5, with no key prefix and with one, and all passed; among the new ones, an
+operator's `XGROUP DESTROY` under a running handler, on each lane, gave one run and one answer.
+The comparison also covers a group destroyed under delivered entries: the server answers `XACK` on
+it with 0, not `NOGROUP`, and the `XACK` plus `XDEL` pipeline succeeds and deletes the entry, as
+the double does.
 
 ## Changes
+
+### 0.1.5
+
+Fixes to recovery paths: after an operator's action, a shortage of threads, a server that stops
+answering, or settings that can't work. The wire format doesn't change, and a 0.1.4 peer works
+with it unchanged.
+
+An entry delivered again to the worker that runs it, as a group made again from `0` after
+`NOGROUP` delivers every entry still in the stream, is no longer started a second time by that
+worker, on the bulk lane or the fast lane: the running handler keeps it, and the worker writes its
+result at most once. On the bulk lane, a lease found lost while the group was gone is the running
+handler's again when the renewal made at that delivery passes, unless the handler has already been
+told of the loss by `Context::is_lease_lost` or `Context::checkpoint`: once told, the loss is final
+for the run, and its result is discarded. With several workers on a group, a group made again can
+deliver a running entry to another worker, which runs it: on the bulk lane the first worker then
+finds its lease lost and discards its result; on the fast lane, which has no lease, both reply,
+and the caller takes the first reply. [A lost group](#the-contract-in-a-page) and
+[Fast lane](#fast-lane) say what a group made again delivers.
+
+A task no thread can be started for has its delivery count read first, so the delivery limit ends
+the round, and the worker pauses before its next claim, from 1 s up to 30 s. The delivery count is
+now read, and a task past the limit answered, on the read loop rather than on a task thread: while
+the server doesn't answer, that answer's retries hold the read loop, and a stop waits for them, as
+[A worker](#a-worker) says. `Report::released` keeps the latest 1,024 entries, `RELEASED_KEPT`; the
+new `Report::released_total` counts them all.
+
+A lease is renewed, lost or unknown. A lease found lost right before the handler starts means the
+handler doesn't start. An unknown renewal right before writing a result or acknowledging is tried
+up to three more times within the time the lease has left; when none answers, the worker goes
+ahead, logs a warning with the entry id, and counts the task in the new `Report::lease_unknown`.
+[Leases](#the-contract-in-a-page) and "Results are at least once" state the guarantees.
+
+A `WorkerConfig` whose `result_stream` is its task stream is refused with `Error::InvalidConfig`,
+and so are a `WorkerConfig`'s and a `FastWorkerConfig`'s `limits` when they can't hold the worker's
+own smallest error result. A worker no longer writes a result over its limits: an error result whose
+message alone is over them has the message cut short and marked ` [truncated]` (with fewer than 12
+bytes left for the message, cut without the marker, possibly to nothing), and one whose other fields
+are over them becomes an `internal` error that fits. A stop is no longer delayed by a wake-up missed
+between reading the stop flag and waiting. `ResultReader::reclaim` scans on past a page that claimed
+nothing. The manual clock no longer spins on a deadline between two milliseconds, the double no
+longer overflows at the largest entry id, and `MemoryStreams::xgroup_destroy` stages an operator's
+`XGROUP DESTROY` in tests.
+
+`Entry::field` takes the last of a repeated name, where it took the first, as the contract asks of
+a reader; for an entry that names each field once, which is every entry a producer sends, nothing
+changes. A `Task`'s and a `TaskBuilder`'s `Debug` show field names only, and
+`Error::UnsupportedVersion` carries a `v` only when it's a number of up to 9 digits, so the crate's
+logs carry no field's value but ids. `RedisStreams::open` says why it refuses a `rediss://` URL in
+a build without TLS: this crate turns on no TLS feature of the `redis` crate, and in a build where
+nothing else does, the URL is refused at `open`, as in 0.1.4, now with an error that says TLS isn't
+built in rather than that the URL isn't valid. In a build where another dependency turns one on,
+the URL is accepted and the connection uses TLS, as in 0.1.4. The producer example counts each
+task's answer once, and waits only for the tasks the stream took.
 
 ### 0.1.4
 

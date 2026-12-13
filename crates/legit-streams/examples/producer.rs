@@ -9,6 +9,7 @@
 //! example with the same `REDIS_URL` in another terminal, before or after this one. Tasks sent
 //! first wait in the stream for the worker.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -58,38 +59,41 @@ fn main() -> legit_streams::Result<()> {
             .reply_to(legit_streams::reply_to("app", "length"))
             .field("text_data", text)
             .build()?;
+        // Only a task the stream took waits for a result; one refused for the depth is the
+        // application's to send again later...
         match producer.send(&task) {
-            Ok(id) => println!("Sent {} as entry {id}.", task.task_id()),
+            Ok(id) => {
+                println!("Sent {} as entry {id}.", task.task_id());
+                sent.push(task.task_id().to_owned());
+            }
             Err(Error::StreamFull { depth, .. }) => println!("{depth} tasks waiting; try again later."),
             Err(error) => return Err(error),
         }
-        sent.push(task.task_id().to_owned());
     }
 
-    let (mut answered, started) = (0, Instant::now());
-    while answered < sent.len() && started.elapsed() < Duration::from_secs(30) {
+    let (mut answered, started) = (HashSet::new(), Instant::now());
+    while answered.len() < sent.len() && started.elapsed() < Duration::from_secs(30) {
         for received in reader.read(25, Some(Duration::from_millis(500)))? {
             match &received.result {
                 // Apply a result only to a task this application sent...
                 Ok(result) if !sent.iter().any(|id| id == result.task_id()) => {
                     println!("{}: not a task of this run; ignored", result.task_id());
                 }
+                // ...and only once: results are at least once, so a task may be answered twice.
+                Ok(result) if !answered.insert(result.task_id().to_owned()) => {
+                    println!("{}: answered already; the repeat is ignored", result.task_id());
+                }
                 Ok(result) if result.is_success() => {
                     println!("{}: {}", result.task_id(), result.get("result").unwrap_or_default());
-                    answered += 1;
                 }
-                Ok(result) => {
-                    println!("{} failed: {:?}", result.task_id(), result.error());
-                    answered += 1;
-                }
+                Ok(result) => println!("{} failed: {:?}", result.task_id(), result.error()),
                 Err(error) => println!("Entry {} isn't a result: {error}", received.id),
             }
-            // Acknowledge once the result is handled; a result read twice is handled once per
-            // `task_id`...
+            // Acknowledge once the result is handled, a repeat included...
             reader.ack(&[received.id])?;
         }
     }
-    println!("{answered} of {} answered.", sent.len());
+    println!("{} of {} answered.", answered.len(), sent.len());
 
     if let Some(worker) = stand_in {
         worker.stop();

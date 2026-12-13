@@ -3,14 +3,15 @@
 
 use std::io::Cursor;
 
-use image::{DynamicImage, ImageReader, Limits};
+use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 
 use crate::{Error, LumaBuf, Result, RgbaBuf};
 
 /// The widest or tallest file [`decode_luma_v1`] decodes: 16,384 pixels.
 pub const DECODE_MAX_DIMENSION: u32 = 16_384;
 
-/// The most memory the decoder may allocate for one file: 256 MiB.
+/// The allocation limit this crate gives the `image` crate for decoding one file: 256 MiB. The
+/// JPEG decoder's copy of its input and this crate's own conversion buffers come on top.
 pub const DECODE_MAX_ALLOC: u64 = 256 * 1024 * 1024;
 
 /// The longest file [`decode_luma_v1`] reads: 64 MiB. The JPEG decoder copies its whole input
@@ -20,20 +21,24 @@ pub const DECODE_MAX_INPUT: usize = 64 * 1024 * 1024;
 /// Decode a PNG or JPEG file, or with the `gif` feature a GIF file, and convert it to luma with
 /// [`luma_v1`](crate::luma_v1).
 ///
-/// The format is read from the bytes, not a file name. The file is decoded by the `image` crate,
-/// converted to 8-bit RGB with its `to_rgb8`, then to luma with the v1 formula; alpha is ignored,
-/// and an 8-bit greyscale file keeps its values. Orientation metadata isn't applied. A GIF gives
+/// The format is read from the bytes, not a file name. The crate decodes only the formats it
+/// names, whatever formats of the `image` crate another dependency turns on: any other file is an
+/// error. The file is decoded by the `image` crate, converted to 8-bit RGB with its `to_rgb8`, then
+/// to luma with the v1 formula; alpha is ignored, and an 8-bit grayscale file keeps its values. Orientation metadata isn't applied. A GIF gives
 /// the pixels [`decode_rgba_v1`] describes, its first frame on its screen, and its alpha is ignored
 /// like any other: a transparent pixel counts as the colour it has there.
 ///
 /// The limits bound what a hostile file can make the decoder allocate: the file may be at most
 /// [`DECODE_MAX_INPUT`] bytes, a side at most [`DECODE_MAX_DIMENSION`] pixels, **and** the decoder
-/// may allocate at most [`DECODE_MAX_ALLOC`] bytes. The last limit bounds the area too: the
-/// decoded pixels must fit in it, so an 8-bit RGB file can have at most about 89 megapixels, such
-/// as 11,000×8,000, even though 12,000×8,000 is within the side limit. A file over any limit is an
-/// error before its pixels are read. To hash a larger image, decode it yourself and pass the RGB
-/// to [`LumaBuf::from_rgb8_v1`] or the luma to [`Luma::new`](crate::Luma::new). The RGB copy and
-/// the luma image come on top, at most four bytes for each pixel the limits allow.
+/// is held to an allocation limit of [`DECODE_MAX_ALLOC`] bytes. The last limit bounds the area
+/// too: the decoded pixels must fit in it, so an 8-bit RGB file can have at most about 89
+/// megapixels, such as 11,000×8,000, even though 12,000×8,000 is within the side limit. A file over
+/// any limit is an error before its pixels are read. To hash a larger image, decode it yourself and
+/// pass the RGB to [`LumaBuf::from_rgb8_v1`] or the luma to [`Luma::new`](crate::Luma::new).
+///
+/// The allocation limit is the one this crate gives the `image` crate. The JPEG decoder's copy of
+/// its input comes on top, and so do this crate's own conversion buffers, such as the RGB copy and
+/// the luma image, which grow with the pixel count the limits bound.
 ///
 /// A GIF is held to the allocation limit from its structure, before its pixels are read: its
 /// screen at four bytes a pixel, its first frame at four more a pixel unless it fills whole rows of
@@ -65,9 +70,13 @@ pub fn decode_luma_v1(bytes: &[u8]) -> Result<LumaBuf> {
 /// Decode a PNG or JPEG file, or with the `gif` feature a GIF file, to 8-bit RGBA, the input of
 /// `pdq-v1` and `blockhash-v1`.
 ///
-/// The format is read from the bytes, not a file name, and the file is decoded by the `image`
-/// crate within the limits [`decode_luma_v1`] states; the RGBA copy comes on top, four bytes a
-/// pixel. Orientation metadata isn't applied. The conversion to RGBA, frozen:
+/// The format is read from the bytes, not a file name. The crate decodes only the formats it
+/// names, whatever formats of the `image` crate another dependency turns on: any other file is an
+/// error. The file is decoded by the `image` crate within the limits [`decode_luma_v1`] states; the
+/// RGBA copy comes on top, four bytes a pixel, and while a 16-bit file other than RGBA converts, an
+/// 8-bit copy of its samples is held beside it, a byte a sample: five bytes a pixel at most for
+/// 16-bit gray, six for gray with alpha and seven for RGB. Orientation metadata isn't applied. The
+/// conversion to RGBA, frozen:
 ///
 /// - RGB: each pixel keeps its colour and gets alpha 255.
 /// - RGBA: kept as it is, alpha included. A palette file's transparency becomes its alpha.
@@ -158,6 +167,22 @@ fn narrow(sample: u16) -> u8 {
     ((u32::from(sample) + 128) / 257) as u8
 }
 
+/// The formats this build decodes, for error messages.
+#[cfg(not(feature = "gif"))]
+const DECODED_FORMATS: &str = "PNG and JPEG";
+
+/// The formats this build decodes, for error messages.
+#[cfg(feature = "gif")]
+const DECODED_FORMATS: &str = "PNG, JPEG and GIF";
+
+/// The most bytes of a file's start that `image` reads its format from.
+const SIGNATURE_LENGTH: usize = 16;
+
+/// Whether this build decodes `format`: PNG and JPEG, and GIF with the `gif` feature.
+fn decodes(format: ImageFormat) -> bool {
+    matches!(format, ImageFormat::Png | ImageFormat::Jpeg) || (cfg!(feature = "gif") && format == ImageFormat::Gif)
+}
+
 /// Decode a PNG or JPEG file, or a GIF with the `gif` feature, within the limits.
 fn decode(bytes: &[u8]) -> Result<DynamicImage> {
     if bytes.len() > DECODE_MAX_INPUT {
@@ -166,20 +191,33 @@ fn decode(bytes: &[u8]) -> Result<DynamicImage> {
             bytes.len()
         )));
     }
+    // The format is read from the file's first bytes, as `image` reads it, and must be one this
+    // crate names. Cargo builds `image` with every format any crate in the build turns on, so
+    // `image` may decode more than this; a format it would decode but this crate doesn't name is
+    // refused here. The reader is given the format, so `image` decodes it with its own decoder for
+    // that format and never asks a decoding hook an application registered...
+    let format = match image::guess_format(&bytes[..bytes.len().min(SIGNATURE_LENGTH)]) {
+        Ok(format) if decodes(format) => format,
+        Ok(format) => {
+            return Err(Error::Decode(format!(
+                "the file's format is `{format:?}`; this build decodes {DECODED_FORMATS}"
+            )));
+        }
+        Err(_) => {
+            return Err(Error::Decode(format!(
+                "the file's format isn't recognized; this build decodes {DECODED_FORMATS}"
+            )));
+        }
+    };
     // No GIF byte reaches `image` or `gif` until this crate's own walk has followed the file to
     // its first image descriptor and checked every limit from what it found: a walk that can't get
     // that far is an error here, with no decoder made. (`image` holds a GIF's screen and frame
     // buffers to the limit, not the frame's colour indices or the metadata the decoder keeps.)
     #[cfg(feature = "gif")]
-    if crate::gif::SIGNATURES
-        .iter()
-        .any(|signature| bytes.starts_with(signature))
-    {
+    if format == ImageFormat::Gif {
         crate::gif::check(bytes)?;
     }
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|error| Error::Decode(error.to_string()))?;
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
     limits.max_image_width = Some(DECODE_MAX_DIMENSION);
     limits.max_image_height = Some(DECODE_MAX_DIMENSION);

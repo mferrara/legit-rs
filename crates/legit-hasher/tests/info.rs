@@ -55,6 +55,10 @@ fn info_reports_the_request_limits_the_user_agent_and_the_allocator() {
     assert_eq!(info["limits"]["max_shingle"], 64);
     assert_eq!(info["serve"]["user_agent"], "indexer/1 (+https://example.com/bot)");
     assert!(self::info(&[])["serve"].get("user_agent").is_none(), "only when set");
+    assert_eq!(
+        info["serve"]["result_fields"],
+        serde_json::json!(["result", "http_status"])
+    );
 
     let malloc = |variables: &[(&str, &str)]| {
         let mut command = support::hasher();
@@ -96,7 +100,11 @@ fn info_reports_the_format_limits_and_the_cpu() {
     assert_eq!(info["limits"]["max_inline_bytes"], 786_432);
     let peak = info["limits"]["worker_peak_bytes"].as_u64().expect("a number");
     assert_eq!(info["limits"]["max_metadata_bytes"], legit_hasher::MAX_METADATA_BYTES);
-    assert_eq!(peak, 64 * 1024 * 1024 + 16 * 1024 * 1024 + 14 * 40_000_000 + 1_048_576);
+    // The tests build `serve`, whose two task entries of up to 64 MiB outweigh two lines of 1 MiB...
+    assert_eq!(
+        peak,
+        64 * 1024 * 1024 + 16 * 1024 * 1024 + 14 * 40_000_000 + 2 * 64 * 1024 * 1024
+    );
     let unlimited = self::info(&[]);
     assert_eq!(
         unlimited["limits"]["max_metadata_bytes"],
@@ -247,7 +255,7 @@ fn a_runner_built_with_the_0_1_7_fields_still_compiles_and_serializes_its_decode
             read.hashes.as_str(),
             read.decoder.as_str()
         ),
-        ("legit-hasher", env!("CARGO_PKG_VERSION"), "0.2.4", "image 0.25.10")
+        ("legit-hasher", env!("CARGO_PKG_VERSION"), "0.2.5", "image 0.25.10")
     );
 }
 

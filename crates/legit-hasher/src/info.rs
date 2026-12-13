@@ -160,9 +160,13 @@ pub struct Limits {
     pub max_line_bytes: u64,
     /// The most image bytes a request can carry inline, as base64 within the line limit.
     pub max_inline_bytes: u64,
-    /// The most memory one worker can need for one request at these limits: the file, plus the
-    /// metadata the decoder may allocate, plus [`PEAK_BYTES_PER_PIXEL`] for each pixel the limits
-    /// allow, plus the line.
+    /// The most memory one worker can need for one request at these limits: the file or decoded
+    /// inline bytes, plus the metadata the decoder may allocate, plus [`PEAK_BYTES_PER_PIXEL`] for
+    /// each pixel the limits allow, plus the copies of the request that are held beside them. On
+    /// the command line those are its line and the base64 string read from it, each up to
+    /// `max_line_bytes`; with the `serve` feature, a task's stream entry and the task's own copy
+    /// of its fields, each up to the stream's default entry limit, 64 MiB. The larger pair is
+    /// counted, so the figure bounds `run` and `serve` both.
     pub worker_peak_bytes: u64,
 }
 
@@ -212,7 +216,8 @@ impl Info {
                 max_shingle: MAX_SHINGLE,
                 max_line_bytes,
                 max_inline_bytes: (max_line_bytes / 4 * 3).min(DECODE_MAX_INPUT as u64),
-                worker_peak_bytes: DECODE_MAX_INPUT as u64 + metadata + PEAK_BYTES_PER_PIXEL * pixels + max_line_bytes,
+                worker_peak_bytes: (DECODE_MAX_INPUT as u64 + metadata + PEAK_BYTES_PER_PIXEL * pixels)
+                    .saturating_add(request_copies(max_line_bytes)),
             },
             cpu: Cpu {
                 arch: std::env::consts::ARCH,
@@ -234,6 +239,22 @@ impl Info {
 #[cfg(feature = "serve")]
 fn serve_info() -> Option<ServeInfo> {
     serve_kind().into()
+}
+
+/// The bytes the copies of one request held beside its decoded source can take: two lines of
+/// `max_line_bytes` on the command line, and with the `serve` feature, if more, two task entries at
+/// the stream's default limit.
+#[cfg(feature = "serve")]
+fn request_copies(max_line_bytes: u64) -> u64 {
+    let entry = legit_streams::Limits::default().max_entry_bytes as u64;
+    max_line_bytes.max(entry).saturating_mul(2)
+}
+
+/// The bytes the copies of one request held beside its decoded source can take: its line, and
+/// the base64 string read from it.
+#[cfg(not(feature = "serve"))]
+const fn request_copies(max_line_bytes: u64) -> u64 {
+    max_line_bytes.saturating_mul(2)
 }
 
 #[cfg(feature = "serve")]

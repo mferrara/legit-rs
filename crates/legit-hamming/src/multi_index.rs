@@ -73,21 +73,29 @@ pub fn chunk_radii(chunks: u32, radius: u32) -> Vec<Option<u32>> {
 /// ```
 #[must_use]
 pub fn probes(chunk_bits: u32, radii: &[Option<u32>]) -> u64 {
-    radii
-        .iter()
-        .flatten()
-        .map(|&radius| {
-            (0..=radius.min(chunk_bits))
-                .map(|i| binomial(chunk_bits, i))
-                .fold(0u64, u64::saturating_add)
-        })
-        .fold(0, u64::saturating_add)
+    let mut total = 0u64;
+    for &radius in radii.iter().flatten() {
+        for i in 0..=radius.min(chunk_bits) {
+            total = total.saturating_add(binomial(chunk_bits, i));
+            if total == u64::MAX {
+                return total;
+            }
+        }
+    }
+    total
 }
 
+/// `C(n, k)`, or `u64::MAX` when it is larger.
 fn binomial(n: u32, k: u32) -> u64 {
+    // From the nearer end, so each partial product `C(n, i)` rises to the answer: once one passes
+    // `u64::MAX` the answer does, and no product grows past a `u64` times a `u32`...
+    let k = k.min(n - k);
     let mut result = 1u128;
     for i in 0..k {
         result = result * u128::from(n - i) / u128::from(i + 1);
+        if result > u128::from(u64::MAX) {
+            return u64::MAX;
+        }
     }
     u64::try_from(result).unwrap_or(u64::MAX)
 }
@@ -438,7 +446,8 @@ fn build_table<V: Value>(records: &Records<V>, chunk: u32, chunk_bits: u32) -> T
         offsets[index] += offsets[index - 1];
     }
     let mut cursor = offsets.clone();
-    for (position, &word) in (0u32..).zip(column) {
+    // `..=u32::MAX`: a range from 0 would overflow taking the position after the last of 2³² − 1...
+    for (position, &word) in (0..=u32::MAX).zip(column) {
         let slot = &mut cursor[key(word)];
         positions[*slot as usize] = position;
         *slot += 1;

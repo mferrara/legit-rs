@@ -770,6 +770,7 @@ fn a_stop_releases_the_tasks_still_running_to_other_workers() {
     let url = server_http.url("/stall-body/scene.png");
     let id = h.send(&task("app_slow", &pairs(&[("image_url", &url), ("options", options)])));
     let server = h.start_with(config_with(&server_http));
+    let meter = server.meter();
     h.eventually("the fetch to start", || server.stats().in_flight == 1);
 
     let reports = h.stop(server);
@@ -786,8 +787,20 @@ fn a_stop_releases_the_tasks_still_running_to_other_workers() {
     );
     assert_eq!(pending.deliveries, 1);
     server_http.release();
-    thread::sleep(Duration::from_millis(100));
+    // The handler counts its outcome before it lowers `in_flight`, so once `in_flight` is 0 the
+    // task is counted, with no sleep to wait for it...
+    h.eventually("the late handler to return", || meter.stats().in_flight == 0);
+    // ...and its result, which the worker would write only after the handler returned, is not there.
+    // This catches a late result written by the time the counts settle, not one written later.
     assert!(h.results().is_empty(), "the late result is discarded");
+    // The one documented exception: the worker released the task when the grace ran out, while
+    // its handler still ran, and the handler can't learn that, so its late return is counted as
+    // answered. A change that counts it `released` updates this...
+    let stats = meter.stats();
+    assert_eq!(
+        (stats.in_flight, stats.done, stats.failed, stats.released),
+        (0, 1, 0, 0)
+    );
     assert!(
         h.streams
             .consumers("hash_tasks", "hash_workers")
@@ -808,6 +821,7 @@ fn a_stop_lets_a_fetch_already_begun_finish_within_the_grace_and_releases_a_task
         ]),
     ));
     let server = h.start_with(config_with(&server_http));
+    let meter = server.meter();
     // The server has the request, so the fetch has begun: past the check made before it...
     h.eventually("the fetch to start", || {
         server_http
@@ -841,12 +855,56 @@ fn a_stop_lets_a_fetch_already_begun_finish_within_the_grace_and_releases_a_task
     h.eventually("the slow task's result", || h.results().len() == 1);
     let reports = h.stop(server);
     assert_eq!(reports.bulk.released, [queued]);
+    // The queued task was released before its handler ran, so it's counted nowhere...
+    let stats = meter.stats();
+    assert_eq!(
+        (stats.in_flight, stats.done, stats.failed, stats.released),
+        (0, 1, 0, 0)
+    );
     let results = h.results();
     assert_eq!(results[0].task_id(), "app_slow");
     assert!(results[0].is_success(), "{:?}", results[0].fields());
     assert_eq!(results[0].worker_id(), Some("test-worker_1"));
     assert!(pending(slow).is_none(), "the answered task is acknowledged");
     assert_eq!(pending(queued).expect("still pending").deliveries, 1);
+}
+
+#[test]
+fn a_task_whose_lease_is_lost_while_it_runs_is_counted_released_not_answered() {
+    let h = Manual::new();
+    let server_http = file_server();
+    let options = r#"{"format":1,"definitions":[{"id":"pdq-v1"}]}"#;
+    let url = server_http.url("/stall-body/scene.png");
+    let id = h.send(&task("app_taken", &pairs(&[("image_url", &url), ("options", options)])));
+    let server = h.start_with(config_with(&server_http));
+    let meter = server.meter();
+    h.eventually("the fetch to start", || server.stats().in_flight == 1);
+    // Another worker claims the task while its fetch stalls, and the next renewal finds it gone...
+    let claimed = h
+        .streams
+        .xclaim_justid("hash_tasks", "hash_workers", "another-worker", &[id], None)
+        .expect("claimed");
+    assert_eq!(claimed, [id]);
+    // The renewal is due within the second, and `advance` settles every thread after each timer it
+    // fires, so the renewal has found the lease lost before the body is let through...
+    h.clock.advance(Duration::from_secs(1));
+    server_http.release();
+    // Wait for the handler to return: it counts its outcome before it lowers `in_flight`, so once
+    // `in_flight` is 0 again the outcome is counted, whichever it is, and the counts are final...
+    let started = Instant::now();
+    while meter.stats().in_flight != 0 {
+        assert!(started.elapsed() < Duration::from_secs(20), "the handler didn't return");
+        h.clock.advance(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(2));
+    }
+    let stats = meter.stats();
+    assert_eq!(
+        (stats.in_flight, stats.done, stats.failed, stats.released),
+        (0, 0, 0, 1),
+        "its answer is discarded, so it's neither answered nor failed"
+    );
+    h.stop(server);
+    assert!(h.results().is_empty(), "the answer was discarded");
 }
 
 // Fetching by URL...

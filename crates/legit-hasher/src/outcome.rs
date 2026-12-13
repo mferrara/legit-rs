@@ -126,7 +126,7 @@ pub struct Runner {
     pub name: &'static str,
     /// The runner's version.
     pub version: &'static str,
-    /// The exact `legit-hashes` release it was built with, such as `0.2.4`. Definitions never
+    /// The exact `legit-hashes` release it was built with, such as `0.2.5`. Definitions never
     /// change within one, or ever.
     pub hashes: &'static str,
     /// The crate the runner decodes through and its exact release, such as `image 0.25.10`. It
@@ -184,7 +184,7 @@ pub struct Decoders {
 pub const RUNNER: Runner = Runner {
     name: "legit-hasher",
     version: env!("CARGO_PKG_VERSION"),
-    hashes: "0.2.4",
+    hashes: "0.2.5",
     decoder: "image 0.25.10",
 };
 
@@ -197,16 +197,20 @@ pub const DECODERS: Decoders = Decoders {
     png: "png 0.18.1",
 };
 
-/// Time spent on the request, in microseconds, reported with `--timings`.
+/// Time spent on the request, in microseconds, reported with `--timings`. The clock starts once
+/// the request has been read: parsing its line or task, and decoding inline base64, come before
+/// and are in none of these.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Timings {
-    /// Reading the file, or decoding the base64.
+    /// Reading the file at `path`, or with `serve`, fetching the `image_url`. Absent for text
+    /// and inline bytes, which are already in memory.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read_us: Option<u64>,
     /// Decoding the image and converting it to what each definition reads, orientation included.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decode_us: Option<u64>,
-    /// The whole request, parsing included.
+    /// The request from the moment it was read: the file read or the fetch, the decode and every
+    /// definition.
     pub total_us: u64,
 }
 

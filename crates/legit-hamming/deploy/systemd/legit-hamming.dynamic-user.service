@@ -1,5 +1,6 @@
 # legit-hamming search worker under a throwaway user systemd makes at each start (DynamicUser).
 # Install as /etc/systemd/system/legit-hamming.service. See Deploying in the crate's README.
+# Upgrading from 0.1.4: this unit is unchanged; see "Upgrading from 0.1.4" in the README.
 [Unit]
 Description=legit-hamming search worker
 # The Redis on this machine. Drop both lines when the worker reaches a Redis elsewhere.

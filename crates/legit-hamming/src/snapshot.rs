@@ -22,10 +22,20 @@
 //! the part's bytes, as `sha256sum` prints it. An exporter may add `covers_seq`, an unsigned
 //! integer: its statement that every change up to that position of a change log is reflected in
 //! the snapshot ([`write_covering`] writes it). The search service replays the changes logged
-//! above it over the snapshot; the library reads it and gives it no other meaning, and a manifest
-//! without it is read as without one. A writer writes the parts first and the manifest
-//! last, so a directory with a manifest is complete. A snapshot is never changed once written: a
-//! merge writes a new one.
+//! above it over the snapshot, and shortens its log on the strength of it; the library reads it and
+//! gives it no other meaning, and a manifest without it is read as without one. A writer writes the
+//! parts first and the manifest last, so a directory with a manifest is complete. A snapshot is
+//! never changed once written: a merge writes a new one.
+//!
+//! [`write()`] makes a snapshot durable before it returns: each part is synced, then the manifest is
+//! written to a file beside its name, synced, and renamed into place, and then the directory is
+//! synced (on Unix; elsewhere a directory can't be opened to sync). The name of the snapshot's
+//! directory in the directory that holds it is the publisher's to make durable, with `CURRENT`:
+//! [`service::publish`](crate::service::publish) does both.
+//!
+//! A snapshot of no records has two forms, and both load as an empty set: a manifest that lists no
+//! part, and one that lists one empty part. [`write()`] writes the second, `part-00000.bin` of 0
+//! bytes.
 //!
 //! A manifest is at most [`MANIFEST_MAX_BYTES`] and lists at most [`MAX_PARTS`] parts, each named
 //! by 1 to [`PART_NAME_MAX`] bytes of `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, not starting with `.`,
@@ -86,7 +96,11 @@ pub struct Manifest {
     /// The parts, in record order.
     pub parts: Vec<Part>,
     /// The position in a change log up to which, by the exporter's statement, every change is
-    /// reflected in the snapshot, if it gives one. Read and reported, not otherwise used.
+    /// reflected in the snapshot, if it gives one. This library reads and reports it; the search
+    /// service replays the changes above it over the snapshot and drops from its log the changes
+    /// at or below it. No checksum of the manifest's own covers it: `CURRENT.sha256` beside
+    /// `CURRENT` does, when the publisher writes one (see
+    /// [`service::CURRENT_SHA256`](crate::service::CURRENT_SHA256)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covers_seq: Option<u64>,
 }
@@ -361,6 +375,11 @@ pub(crate) const fn identity(_: &Metadata) -> Option<(u64, u64)> {
 /// Read the manifest of the snapshot in `dir`, opened once and read once up to
 /// [`MANIFEST_MAX_BYTES`], and parse it, not yet checked against a width: its path, and it.
 pub(crate) fn read_manifest(dir: &Path) -> Result<(PathBuf, Manifest)> {
+    read_manifest_summed(dir).map(|(path, manifest, _)| (path, manifest))
+}
+
+/// [`read_manifest`], also giving the SHA-256 of the bytes read, as lower-case hex.
+pub(crate) fn read_manifest_summed(dir: &Path) -> Result<(PathBuf, Manifest, String)> {
     // The directory itself, not only the files in it: a link to another is refused too...
     // (one that isn't there is told by its manifest's name, below)...
     if let Ok(named) = fs::symlink_metadata(dir) {
@@ -385,7 +404,7 @@ pub(crate) fn read_manifest(dir: &Path) -> Result<(PathBuf, Manifest)> {
         return Err(too_large());
     }
     let manifest = serde_json::from_slice(&bytes).map_err(|error| Fault::Parse.at(&path, error))?;
-    Ok((path, manifest))
+    Ok((path, manifest, sha256_hex(&bytes)))
 }
 
 /// The size of a record in bytes.
@@ -396,6 +415,13 @@ pub const fn record_bytes<V: Value>(ids: bool) -> u32 {
 
 /// Write `records` as a snapshot in `dir`, at most `records_per_part` records a part, and return
 /// its manifest. Creates `dir` if it doesn't exist.
+///
+/// The snapshot is durable when this returns: each part synced as it is written, then the manifest
+/// written to `.MANIFEST.json.new`, synced, and renamed to `MANIFEST.json`, then `dir` synced (on
+/// Unix). A failure before the rename can leave parts and `.MANIFEST.json.new` behind, never a
+/// manifest; a failure of the directory's sync, after the rename, returns its error with
+/// `MANIFEST.json` whole and in place, but not known to be on disk: a snapshot whose write failed
+/// is never published. Syncing the name of `dir` in its parent is left to whoever publishes it.
 ///
 /// # Errors
 ///
@@ -498,8 +524,76 @@ pub fn write_covering<V: Value>(
     };
     let text =
         serde_json::to_string_pretty(&manifest).map_err(|error| Error::snapshot(&manifest_path, error.to_string()))?;
-    fs::write(&manifest_path, text + "\n").map_err(|error| Error::io(&manifest_path, error))?;
+    for step in manifest_steps(dir, (text + "\n").into_bytes()) {
+        step.run()?;
+    }
     Ok(manifest)
+}
+
+/// The name the manifest is written under before it is renamed into place: it can't be a part's,
+/// which never starts with `.`, and a reader never opens it.
+pub(crate) const MANIFEST_NEW: &str = ".MANIFEST.json.new";
+
+/// One step of putting a file on disk durably.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Create the file, or empty it, and write these bytes to it.
+    Write(PathBuf, Vec<u8>),
+    /// Make the file's bytes durable.
+    SyncFile(PathBuf),
+    /// Rename the first name to the second.
+    Rename(PathBuf, PathBuf),
+    /// Make the directory's names durable; nothing where a directory can't be synced.
+    SyncDir(PathBuf),
+}
+
+impl Step {
+    pub(crate) fn run(&self) -> Result<()> {
+        match self {
+            Self::Write(path, bytes) => fs::write(path, bytes).map_err(|error| Error::io(path, error)),
+            Self::SyncFile(path) => sync_file(path).map_err(|error| Error::io(path, error)),
+            Self::Rename(from, to) => fs::rename(from, to).map_err(|error| Error::io(to, error)),
+            Self::SyncDir(dir) => sync_dir(dir).map_err(|error| Error::io(dir, error)),
+        }
+    }
+}
+
+/// The steps that put the manifest `bytes` of the snapshot in `dir` on disk once its parts are
+/// synced, in order: written beside its name, synced, renamed into place, and the directory synced,
+/// so the manifest a reader finds is whole, and a power loss leaves a whole manifest or none.
+pub(crate) fn manifest_steps(dir: &Path, bytes: Vec<u8>) -> [Step; 4] {
+    let new = dir.join(MANIFEST_NEW);
+    [
+        Step::Write(new.clone(), bytes),
+        Step::SyncFile(new.clone()),
+        Step::Rename(new, dir.join(MANIFEST)),
+        Step::SyncDir(dir.to_owned()),
+    ]
+}
+
+/// Make the bytes of the file at `path` durable: opened to read, which Unix syncs as it does a file
+/// opened to write, so a file its owner made read-only is synced too.
+#[cfg(unix)]
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+/// Make the bytes of the file at `path` durable: opened to write, as this platform needs.
+#[cfg(not(unix))]
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()
+}
+
+/// Make the names in the directory `dir` durable.
+#[cfg(unix)]
+pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+/// A directory can't be opened to sync here: nothing is done.
+#[cfg(not(unix))]
+pub(crate) fn sync_dir(_: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Check that every part of a snapshot is a file of the size its manifest says, and that no two
@@ -734,6 +828,65 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_manifest_is_written_beside_synced_renamed_and_its_directory_synced() {
+        let dir = Path::new("snapshots").join("s1");
+        let new = dir.join(MANIFEST_NEW);
+        assert_eq!(
+            manifest_steps(&dir, b"{}".to_vec()),
+            [
+                Step::Write(new.clone(), b"{}".to_vec()),
+                Step::SyncFile(new.clone()),
+                Step::Rename(new, dir.join(MANIFEST)),
+                Step::SyncDir(dir.clone()),
+            ]
+        );
+        assert!(!is_part_name(MANIFEST_NEW), "never a part's name");
+    }
+
+    #[test]
+    fn a_written_snapshot_leaves_no_temporary_manifest() {
+        let dir = std::env::temp_dir().join(format!("legit-hamming-manifest-steps-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let records = Records::from_records([(7, 0xffu64)]).expect("ids rise");
+        write_covering(&dir, &records, 10, Some(3)).expect("written");
+        assert!(!dir.join(MANIFEST_NEW).exists());
+        assert_eq!(Manifest::read::<u64>(&dir).expect("read").covers_seq, Some(3));
+        // One left by a write that stopped before its rename is no manifest, and is replaced...
+        let again = dir.with_extension("again");
+        let _ = fs::remove_dir_all(&again);
+        fs::create_dir_all(&again).expect("a directory");
+        fs::write(again.join(MANIFEST_NEW), b"{\"half").expect("a stale file");
+        assert!(Manifest::read::<u64>(&again).is_err());
+        write(&again, &records, 10).expect("written over the stale file");
+        assert_eq!(load::<u64>(&again).expect("loads"), records);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&again);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_renames_the_manifest_into_place_and_never_writes_it_through_its_name() {
+        // A link at `MANIFEST.json` to a file that doesn't exist: a write through the name would
+        // follow it and make that file, leaving the link; a rename over the name replaces the link.
+        let root = std::env::temp_dir().join(format!("legit-hamming-manifest-rename-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("s1");
+        fs::create_dir_all(&dir).expect("a directory");
+        let elsewhere = root.join("elsewhere.json");
+        std::os::unix::fs::symlink(&elsewhere, dir.join(MANIFEST)).expect("a link");
+        let records = Records::from_records([(7, 0xffu64)]).expect("ids rise");
+        write(&dir, &records, 10).expect("written");
+        let manifest = fs::symlink_metadata(dir.join(MANIFEST)).expect("the manifest");
+        assert!(
+            manifest.is_file(),
+            "the manifest is a file renamed into place, not the link"
+        );
+        assert!(!elsewhere.exists(), "nothing was written through the manifest's name");
+        assert_eq!(load::<u64>(&dir).expect("loads"), records);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn no_fault_s_words_begin_another_s() {

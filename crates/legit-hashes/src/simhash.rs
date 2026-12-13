@@ -177,17 +177,17 @@ pub fn shingles_v1(text: &str, size: usize) -> Result<ShinglesV1<'_>> {
     if size == 0 {
         return Err(Error::ShingleSize);
     }
-    let mut boundaries: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
-    boundaries.push(text.len());
-    let chars = boundaries.len() - 1;
+    // Two cursors walk the text, so a long text costs no buffer: a vector of its character
+    // boundaries would take four or eight bytes a character...
+    let chars = text.chars().count();
     // A short text is one window of all its characters; an empty one has none...
     let size = size.min(chars);
     let windows = if chars == 0 { 0 } else { chars - size + 1 };
+    let end = text.char_indices().nth(size).map_or(text.len(), |(index, _)| index);
     Ok(ShinglesV1 {
         text,
-        boundaries,
-        size,
-        next: 0,
+        start: 0,
+        end,
         windows,
     })
 }
@@ -196,9 +196,11 @@ pub fn shingles_v1(text: &str, size: usize) -> Result<ShinglesV1<'_>> {
 #[derive(Debug, Clone)]
 pub struct ShinglesV1<'a> {
     text: &'a str,
-    boundaries: Vec<usize>,
-    size: usize,
-    next: usize,
+    /// Where the next shingle starts, in bytes.
+    start: usize,
+    /// Where the next shingle ends, in bytes.
+    end: usize,
+    /// How many shingles are left.
     windows: usize,
 }
 
@@ -206,18 +208,19 @@ impl<'a> Iterator for ShinglesV1<'a> {
     type Item = &'a str;
 
     fn next(&mut self) -> Option<&'a str> {
-        if self.next >= self.windows {
+        if self.windows == 0 {
             return None;
         }
-        let start = self.boundaries[self.next];
-        let end = self.boundaries[self.next + self.size];
-        self.next += 1;
-        Some(&self.text[start..end])
+        let shingle = &self.text[self.start..self.end];
+        self.windows -= 1;
+        // Both cursors step one character on; past the last window they're never read again...
+        self.start += self.text[self.start..].chars().next().map_or(0, char::len_utf8);
+        self.end += self.text[self.end..].chars().next().map_or(0, char::len_utf8);
+        Some(shingle)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let left = self.windows - self.next.min(self.windows);
-        (left, Some(left))
+        (self.windows, Some(self.windows))
     }
 }
 

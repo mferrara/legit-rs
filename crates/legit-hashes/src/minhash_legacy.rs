@@ -20,15 +20,17 @@ const PRIME: u64 = (1 << 61) - 1;
 /// 2. Hash each feature's bytes with SHA-1 and take the first four bytes of the digest as a
 ///    little-endian `u32`, `h`. This is datasketch's `sha1_hash32`, as in `minhash-v1`.
 /// 3. For each of 128 permutations `(a, b)`, in order, compute
-///    `p = ((a × h + b) mod 2^64) mod (2^61 - 1)`, that is `a × h + b` in wrapping unsigned 64-bit
-///    arithmetic, then the remainder by the Mersenne prime, and keep the low 32 bits of `p`. The
+///    `q = ((a × h + b) mod 2^64) mod (2^61 - 1)`, that is `a × h + b` in wrapping unsigned 64-bit
+///    arithmetic, then the remainder by the Mersenne prime, and take its low 32 bits as `p`. The
 ///    wrap before the modulus is datasketch's: its `uint64` arithmetic overflows, and the
 ///    definition follows it. The 128 pairs are the ones datasketch draws from NumPy's legacy generator,
 ///    `RandomState(1)`, `a` from `[1, 2^61 - 1)` then `b` from `[0, 2^61 - 1)` for each
 ///    permutation; the crate holds them as a table, generated from datasketch 2.0.0, never
 ///    computed at run time.
-/// 4. Value `i` of the signature is the smallest `p` of permutation `i` over every feature. With
-///    no features, every value is `u32::MAX`: see [`Signature::is_empty`].
+/// 4. Value `i` of the signature is the smallest `p` of permutation `i` over every feature: each
+///    value is cut to its low 32 bits first and the smallest of those kept, as datasketch does, not
+///    the low 32 bits of the smallest `q`. With no features, every value is `u32::MAX`: see
+///    [`Signature::is_empty`].
 ///
 /// For the same features, given as bytes, this is value for value the `digest()` of datasketch
 /// 2.0.0's `MinHash(num_perm=128, seed=1, scheme="legacy")`, which is the default

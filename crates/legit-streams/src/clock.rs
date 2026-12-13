@@ -200,8 +200,10 @@ impl Clock {
                 .filter_map(|waiter| waiter.deadline)
                 .filter(|&d| d > now)
                 .min();
-            match next {
-                Some(deadline) if millis(deadline) <= target => state.now_ms = millis(deadline),
+            // A deadline between two milliseconds is due at the later one: rounding it down would
+            // leave the time where it is, with the deadline still ahead, and loop for ever...
+            match next.map(ceil_millis) {
+                Some(deadline) if deadline <= target => state.now_ms = deadline,
                 _ => {
                     state.now_ms = target;
                     self.inner.changed.notify_all();
@@ -323,6 +325,16 @@ fn is_quiet(state: &State) -> bool {
 
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The first whole millisecond at or after `duration`.
+fn ceil_millis(duration: Duration) -> u64 {
+    let whole = millis(duration);
+    if duration.subsec_nanos().is_multiple_of(1_000_000) {
+        whole
+    } else {
+        whole.saturating_add(1)
+    }
 }
 
 /// A thread taking part in a manual clock; see [`Clock::party`]. Dropping it ends the part.

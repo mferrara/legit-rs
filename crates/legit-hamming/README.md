@@ -16,7 +16,7 @@ Use it when a query needs every stored hash within a Hamming distance, exactly a
 that fits in memory: perceptual hashes of images or video frames, SimHash fingerprints of text,
 binary codes from a model. Over about 90 million real 64-bit perceptual hashes of one image
 collection, it answers a query at radius 5 in about 0.7 ms on one core, and a scan of the whole set
-takes about 42 ms.
+takes about 39 ms.
 
 It is not for:
 
@@ -322,6 +322,16 @@ it): the library reads and keeps it, and the search service replays the changes 
 reading each part once through a buffer of 4,096 records, without holding its records; the
 `verify` command and the service's checks use it or `load`, never a map.
 
+`snapshot::write` makes a snapshot durable before it returns: each part is synced as it is written,
+then the manifest is written to `.MANIFEST.json.new`, synced and renamed to `MANIFEST.json`, and
+then the directory is synced (on Unix). A failure before the rename leaves no manifest; one of the
+directory's sync, after it, returns an error with `MANIFEST.json` whole and in place but not known
+to be on disk, so don't publish a snapshot whose write failed. A snapshot of no records has
+two forms, and both load as an empty set: a manifest that lists no part, and one that lists one
+empty part; `snapshot::write` writes the second. `service::publish` names a written snapshot in its
+set's `CURRENT`, with `CURRENT.sha256` beside it, in the order
+[Indexes, subsets and snapshots on disk](#indexes-subsets-and-snapshots-on-disk) gives.
+
 A manifest is read once, and at most 16 MiB of it (`snapshot::MANIFEST_MAX_BYTES`). It lists at
 most 65,536 parts (`snapshot::MAX_PARTS`), each named by 1 to 128 bytes of `A-Z`, `a-z`, `0-9`,
 `.`, `_` and `-`, not starting with `.`; a manifest that lists one name twice, or two names of one
@@ -467,9 +477,12 @@ its hashes as snapshots, and the program loads them and answers searches. `query
 the command line. `serve` (built with the `serve` feature) answers them as a worker on the Redis
 Streams work contract of [`legit-streams`](https://crates.io/crates/legit-streams), which defines
 the task and result envelopes, the streams and the delivery rules. Both write the same `result`
-object, byte for byte, for the same options and snapshot, unless a search is cut by time or the
-two have different room for the result (see [Limits](#limits)), so an application can test its
-reader without a Redis. With
+object for the same options and snapshot, unless a search is cut by time or the two have different
+room for the result (see [Limits](#limits)), so an application can test its reader without a
+Redis. It is the same byte for byte but for `plan`, which says whether a query scanned or probed the
+multi-index tables: under `--table-memory auto` whether the tables were built at all depends on the
+memory available when each process loaded the snapshot, so the command line on a busy machine can
+scan where the worker probed. The matches are the same either way. With
 `--state-dir`, `serve` also takes changes to an index, `append`, `replace` and `remove`, through an
 ordered log it replays over each new snapshot ([Changes](#changes-append-replace-and-remove)), and
 `query` reads that log and answers for the snapshot with its changes. The other
@@ -487,12 +500,12 @@ A set is a directory holding snapshot directories and a one-line file `CURRENT` 
 serve. From Rust, with this crate:
 
 ```rust,no_run
-use legit_hamming::{Records, snapshot};
+use legit_hamming::{Records, service, snapshot};
 
 let records = Records::from_records([(17, [0x9f3a_0000_0000_00ff_u64, 0, 0, 1]), (40, [7, 7, 7, 7])])?;
 snapshot::write("/srv/hamming/images-pdq/2026-12-02T12-00-00Z".as_ref(), &records, 1_000_000)?;
-std::fs::write("/srv/hamming/images-pdq/CURRENT.new", "2026-12-02T12-00-00Z\n")?;
-std::fs::rename("/srv/hamming/images-pdq/CURRENT.new", "/srv/hamming/images-pdq/CURRENT")?;
+// CURRENT, naming it, written last, with every step on disk first...
+service::publish("/srv/hamming/images-pdq".as_ref(), "2026-12-02T12-00-00Z")?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -548,13 +561,42 @@ service, so any non-empty value will do.
   served stays. A manifest or part that is a symbolic link is refused too, and so is a manifest
   whose parts break the rules of [Snapshots](#snapshots). `CURRENT`, the manifest and each part are
   opened once, and their type, size and identity are checked on the handle read.
+- `CURRENT.sha256`, beside `CURRENT`, is optional: one line as `sha256sum` prints it in `DIR`,
+  `<64 hex digits>  <snapshot>/MANIFEST.json`. When it names the snapshot `CURRENT` names, the
+  manifest read must have that SHA-256, or the snapshot fails to load (`checksum`). The parts carry
+  their own checksums in the manifest, but nothing else covers the manifest's own fields, and a
+  damaged `covers_seq` would drop changes from the log that the snapshot never held. One naming
+  another snapshot is ignored, as a publisher leaves it between writing it and replacing
+  `CURRENT`; one that isn't such a line, or is a symbolic link, refuses the load. The accept script
+  and `service::publish` write it; 0.1.4 and earlier ignore it.
 - **Handing over a snapshot.** The exporter writes the snapshot's parts, then its manifest, into a
   new directory, then writes `CURRENT` last, by writing a new file and renaming it over the old,
-  so a reader never sees half a `CURRENT`. A snapshot is never changed once `CURRENT` has named
-  it; the next export is a new directory. Old directories can be deleted once `CURRENT` names a
+  so a reader never sees half a `CURRENT`. A publisher that writes `CURRENT` by hand, not through
+  `service::publish` or the accept script, writes a matching `CURRENT.sha256` first or removes the
+  old one: one that names the same snapshot with another manifest's sum refuses the load
+  (`checksum`). A snapshot is never changed once `CURRENT` has named it; the next export is a new
+  directory. Old directories can be deleted once `CURRENT` names a
   newer one and the swap is logged. The same holds for every program that maps a snapshot with
   `Mapped`, for as long as it keeps the map: deleting or renaming a directory is safe, but a part
   must never be truncated, rewritten or reused in place, through its name or any other.
+- **What must be on disk before a snapshot is accepted.** A worker that takes changes drops from its
+  log what a snapshot covers once it serves it, so a snapshot that a power loss takes back after
+  that would leave its changes nowhere. Before the new `CURRENT` is renamed into place:
+  1. every part, synced (`fsync`);
+  2. the manifest, written under another name, synced, and renamed to `MANIFEST.json`;
+  3. the snapshot's directory, synced: it holds the names of the parts and the manifest;
+  4. the set directory, synced: it holds the snapshot directory's name;
+  5. `CURRENT.sha256` (if written) and then `CURRENT`, each written to a new file, synced, and
+     renamed into place; then the set directory synced again.
+
+  `snapshot::write` does steps 1 to 3, `service::publish` all of them, and
+  `deploy/legit-hamming-accept` all of them for an upload. The worker does not take the exporter's
+  word for it: before it shortens its log on the strength of a snapshot it syncs the parts, the
+  manifest, the snapshot's directory, `CURRENT`, `CURRENT.sha256` when it checked it, and the set
+  directory, in that order. A sync that fails leaves the log whole (the log line `A snapshot is
+  served, but couldn't be made durable`), and the next snapshot swapped in shortens it. So an
+  exporter that skips a sync risks a snapshot that fails to load after a power loss, never a
+  change.
 - **Loading.** At start the worker reads each `CURRENT`. A new name is loaded **beside** the
   snapshot served, one set at a time: every part's size and SHA-256, and that ids rise, are checked
   as it is read. Then the multi-index tables are built, and the new snapshot is swapped in in one
@@ -569,13 +611,17 @@ service, so any non-empty value will do.
   answer `not_ready` while another worker of the group could answer it. A set with no `CURRENT`
   yet, or whose first load failed, doesn't hold the others back: it is `empty`, and its searches
   `not_ready`, until a snapshot of it loads.
-- A snapshot that fails to load (a checksum, the manifest, ids out of order, a file it can't read,
-  not enough memory for its records, or a width other than the one served) is logged with its
+- A snapshot that fails to load (a checksum, the manifest, a manifest whose SHA-256 isn't the one
+  `CURRENT.sha256` gives, ids out of order, a file it can't read, not enough memory for its
+  records, or a width other than the one served) is logged with its
   reason and never replaces one that is served. While `CURRENT` still names it, it is tried again
   after 300 s; a new name is tried at the next read.
 - **Tables.** `--table-memory` bounds the tables: `auto` (the default) builds them when they fit
   in the memory available once the records are loaded, less a quarter of it and at least 512 MiB,
-  reading `MemAvailable` and the cgroup's limit; a number of bytes (with `k`, `m` or `g`) builds
+  reading `MemAvailable` and the memory limit of the process's cgroup and of each cgroup above it,
+  the tightest winning, as it is for a load's own check (cgroup v2 only: on a host with cgroup v1,
+  or a hybrid of both, no cgroup limit is read, nor for a cgroup path that holds `..` or `.`, and
+  `MemAvailable` alone counts); a number of bytes (with `k`, `m` or `g`) builds
   them within it; `0` scans every query. Without tables every query scans, and `stats` says
   `"tables": false` with the bytes they would have taken and the budget.
 
@@ -587,7 +633,7 @@ function exportSnapshot(string $setDir, string $name, iterable $rows): void
 {
     // $rows yields [id, hex] in rising id order, such as a query ordered by the primary key.
     $dir = "{$setDir}/{$name}";
-    mkdir($dir, 0755, true);
+    if (!mkdir($dir, 0755, true)) { throw new RuntimeException("{$dir} couldn't be made"); }
     $parts = [];
     $total = 0;
     $first = $last = null;
@@ -596,11 +642,13 @@ function exportSnapshot(string $setDir, string $name, iterable $rows): void
         if ($part === null || $part['records'] === 1000000) {
             if ($part !== null) { $parts[] = closePart($part); }
             $file = sprintf('part-%05d.bin', count($parts));
-            $part = ['file' => $file, 'handle' => fopen("{$dir}/{$file}", 'xb'), 'hash' => hash_init('sha256'), 'records' => 0];
+            $handle = fopen("{$dir}/{$file}", 'xb');
+            if ($handle === false) { throw new RuntimeException("{$file} couldn't be created"); }
+            $part = ['file' => $file, 'handle' => $handle, 'hash' => hash_init('sha256'), 'records' => 0];
         }
         // 8 bytes of id, then the value as a little-endian integer: its hex's bytes reversed.
         $record = pack('P', $id) . strrev(hex2bin($hex));
-        fwrite($part['handle'], $record);
+        writeAll($part['handle'], $record, $part['file']);
         hash_update($part['hash'], $record);
         $part['records']++;
         $total++;
@@ -608,23 +656,60 @@ function exportSnapshot(string $setDir, string $name, iterable $rows): void
         $last = $id;
     }
     if ($part !== null) { $parts[] = closePart($part); }
-    file_put_contents("{$dir}/MANIFEST.json", json_encode([
+    $manifest = json_encode([
         'format' => 'legit-hamming-snapshot', 'version' => 1, 'width' => 256, 'ids' => true,
         'record_bytes' => 40, 'records' => $total, 'first_id' => $first, 'last_id' => $last,
         'parts' => $parts,
-    ]));
-    // CURRENT last, replaced in one step...
-    file_put_contents("{$setDir}/CURRENT.new", "{$name}\n");
-    rename("{$setDir}/CURRENT.new", "{$setDir}/CURRENT");
+    ]);
+    // The manifest under another name, synced, then renamed into place; then the directories that
+    // hold the new names...
+    replaceDurably("{$dir}/MANIFEST.json", $manifest);
+    syncPath($dir);
+    syncPath($setDir);
+    // ...then the manifest's SHA-256 beside CURRENT, and CURRENT last, each replaced in one step.
+    replaceDurably("{$setDir}/CURRENT.sha256", hash('sha256', $manifest) . "  {$name}/MANIFEST.json\n");
+    replaceDurably("{$setDir}/CURRENT", "{$name}\n");
+    syncPath($setDir);
 }
 
 function closePart(array $part): array
 {
-    fflush($part['handle']);
-    fsync($part['handle']);
-    fclose($part['handle']);
+    if (!fflush($part['handle']) || !fsync($part['handle']) || !fclose($part['handle'])) {
+        throw new RuntimeException("{$part['file']} couldn't be written and synced");
+    }
     return ['file' => $part['file'], 'records' => $part['records'], 'bytes' => $part['records'] * 40,
             'sha256' => hash_final($part['hash'])];
+}
+
+// Write all of $bytes, or throw: a short write is an error, never a file to publish.
+function writeAll($handle, string $bytes, string $what): void
+{
+    for ($at = 0; $at < strlen($bytes); $at += $written) {
+        $written = fwrite($handle, substr($bytes, $at));
+        if ($written === false || $written === 0) { throw new RuntimeException("{$what} couldn't be written"); }
+    }
+}
+
+// Write $bytes to "$path.new", sync it, and rename it over $path; any failure throws, and nothing
+// is renamed into place.
+function replaceDurably(string $path, string $bytes): void
+{
+    $handle = fopen("{$path}.new", 'wb');
+    if ($handle === false) { throw new RuntimeException("{$path}.new couldn't be created"); }
+    writeAll($handle, $bytes, "{$path}.new");
+    if (!fflush($handle) || !fsync($handle) || !fclose($handle)) {
+        throw new RuntimeException("{$path}.new couldn't be written and synced");
+    }
+    if (!rename("{$path}.new", $path)) { throw new RuntimeException("{$path} couldn't be replaced"); }
+}
+
+// fsync a file or a directory (PHP 8.1 and newer; Linux opens a directory to read).
+function syncPath(string $path): void
+{
+    $handle = fopen($path, 'r');
+    if ($handle === false || !fsync($handle) || !fclose($handle)) {
+        throw new RuntimeException("{$path} couldn't be synced");
+    }
 }
 ```
 
@@ -719,7 +804,13 @@ the JSON object below as text. `model_name` is empty or `legit-hamming`; any oth
   in `refused_code`: `damaged`, `invalid`, `no_header`, `other_index`, `too_large`, `unreadable`,
   `symlink` or `sync_failed`. `changes` appears for an index with a state directory: the log's whole
   tasks, entries and bytes, its first and last `seq`, and `base_seq`, up to which it has dropped
-  every change; `held`, the changes held in memory over the snapshot, ids with a value and ids
+  every change; in `serve`, `log.not_shortened` when the last swap of a snapshot with `covers_seq`
+  couldn't shorten the log because the snapshot couldn't be made durable, with that `snapshot`'s
+  name and the `reason` the log line gives: the path under the set directory that failed (`.` for
+  the set directory itself) and the operating system's error, such as
+  ``"`2026-12-02T12-00-00Z` in the set directory couldn't be made durable: Permission denied (os error 13)"``.
+  It is absent once a swap shortens the log or finds nothing in it to drop, and was added in 0.1.5
+  without a new `format`: a reader that ignores fields it doesn't know reads it as before; `held`, the changes held in memory over the snapshot, ids with a value and ids
   removed, and the bytes they take (live, a removal of an id the snapshot doesn't hold counts until
   the next replay, which drops it, so `held` can fall at a swap or a restart with no change made); `remembered`, the change tasks whose answers are kept for a repeat; and in
   `serve`, `writer`: `ok`, or `broken` once the process has stopped writing the log, with the code
@@ -840,7 +931,7 @@ empty entry for each of its values is answered `too_many_values` without a searc
 never replaced by `result_too_large` after its search has run, and an error keeps its own code even
 when the task's echoes leave it no room: the transport drops the echoes, not the code. `serve`
 refuses to start on transport limits that can't carry every result it writes: fewer than 15 fields
-an entry, field names shorter than 16 bytes, or entries smaller than 64 KiB and the 4 KiB a change's
+an entry, field names shorter than 16 bytes, or entries smaller than 64 KiB and the 5 KiB a change's
 result takes.
 
 **Threads.** A quick request runs its query on one thread. `--fast-jobs` (2) is how many quick
@@ -940,8 +1031,9 @@ export is many reads over minutes, not one consistent read. So:
 - A snapshot's manifest may carry `covers_seq`: the exporter's statement that every change with a
   `seq` at or below it is reflected in the snapshot.
 - When a snapshot is swapped in, the service replays every logged change above its `covers_seq`,
-  in order, over it, and then drops from the log what the snapshot covers. A change the snapshot
-  already reflects replays to nothing. A snapshot without `covers_seq` is replayed against from the
+  in order, over it, and then, once the snapshot's files and the set directory are synced (see
+  [What must be on disk](#indexes-subsets-and-snapshots-on-disk)), drops from the log what the
+  snapshot covers. A change the snapshot already reflects replays to nothing. A snapshot without `covers_seq` is replayed against from the
   start of the log, which is correct but slower, and the log is then not shortened.
 - A snapshot is refused, with code `covers_seq` and its reason in `stats` (`last_failure`), when it
   can't be made exact: when its `covers_seq` is above the log's last `seq` (it claims changes this
@@ -965,9 +1057,10 @@ A task with no records or ids, ids that don't rise, or a `subset` is `invalid_op
 the bound is `too_many_values`. A change's `task_id` is 1 to 64 of `A-Z`, `a-z`, `0-9`, `_` and `-`,
 as `legit-streams` requires of every task, and is checked by the library too: any other is
 `invalid_task`, before anything is planned or written. A change whose echoed fields (`metadata` and
-the rest) leave less than 4 KiB of its result entry for its result is `invalid_task` before it is
+the rest) leave less than 5 KiB of its result entry for its result is `invalid_task` before it is
 applied, so a change that stands is never reported as an error the transport made of a reply too
-large.
+large. 5 KiB holds the largest reply a change can get: a conflict, with 100 ids of 20 digits both in
+`result` and in `ids`, 4,392 bytes.
 
 ```sh
 redis-cli XADD hamming_tasks '*' task_id app_2 model_type photo model_id 0 task_name append \
@@ -1008,18 +1101,59 @@ and changes nothing. `task_id`s are remembered per index, and a repeat is recogn
 `task_id` alone, not its content. A task refused before it was applied (`invalid_options`,
 `log_full`, `not_ready`, `invalid_task`) isn't remembered.
 
-What the code does to forget a task, exactly: a remembered task is dropped only when a snapshot that
-covers its changes is swapped in and the log is shortened, and only if the task was applied more
-than `--repeat-window` (1 hour) before that, by the wall clock. Nothing expires on a timer: a task
-is remembered until such a shortening, however long that is. A conflict, which has no changes, is
-dropped at the first shortening after the window. The wall clock is read when the task is applied
-and when the log is shortened, so a clock stepped forward can drop receipts early, and one stepped
-back keeps them longer.
+What the code does to forget a task, exactly: a remembered task is dropped only when a snapshot is
+swapped in and the log is shortened, and only once `--repeat-window` (1 hour) has passed since a
+swap by this process first found the task covered: its changes at or below the snapshot's
+`covers_seq`, or for a conflict, which has no changes, any swap after it was answered. The window
+counts from that swap, not from when the task was applied, so a task applied long before the
+export that covers it is still remembered for a full window after that export is served. It is
+measured on the process's monotonic clock, which a wall clock stepped either way doesn't move. A
+restart counts again from its first swap, since when an earlier process's swaps were isn't kept.
+Nothing expires on a timer: a task is remembered until such a shortening, however long that is.
+
+Receipts first covered at one swap are therefore kept until the first later swap at least a window
+after it, and the receipts kept at any moment are about the tasks between two covering swaps, or a
+window's tasks, whichever is longer: with one covering snapshot a day and the default window, a
+day's tasks, all of them dropped together at the next day's swap. Each kept receipt is a record in
+the log, counted toward `--max-log-bytes`: 73 bytes and its `task_id` (74 to 137 bytes, 101 for
+the feeder's ids below), and 8 more for each conflicting id a conflict lists. In memory it takes
+three copies of its `task_id`, the remembered map's key, the record's own and the key of the map of
+when each was first found covered (48 bytes each for a 28-byte one under glibc's allocator), a slot
+of 105 bytes in the first map and one of 41 bytes in the second, each map between 7/16 and 7/8
+full as it grows: about 310 to 480 bytes a receipt in all, and the listed ids of a conflict
+besides. A map keeps the room it grew to when receipts are dropped, so memory follows the most
+receipts held at once. So just before a covering swap the log holds the receipts of the interval
+before the last swap and every task since, whole: see
+[Upgrading from 0.1.4](#upgrading-from-014) for the arithmetic.
+
+So a repeat is recognized while the task's changes are in the log and for at least
+`--repeat-window` after a snapshot that covers them is served, not forever. A copy applied as new
+after that sets its records again to the values it holds: harmless while those are still the
+newest the service was sent for them, and an undoing of every newer change to them once they
+aren't. A caller that may send a task again after a newer change to its records, such as one that
+replays an old outbox after a long outage, must not.
+
+The feeder below sends a task again, under its own `task_id`, for as long as it is unanswered, and
+sends a record's next change only once every copy of its previous task has been answered or taken
+up again. While a task is unanswered its records' marks stay claimed by it, so no newer change of
+them is sent, and every copy of it holds the values the service last got for them: a copy applied
+as new, the first having been forgotten, changes nothing. Once it is answered, every copy of it
+went into the stream before that answer was read, so ahead of the records' next change, which the
+one process that takes an index's changes applies in stream order. The one copy that can come
+later is one a worker held when it died: the stream's group hands it out again after its claim
+threshold (300 s) from when it was delivered, which was before the answer was read. So the feeder
+holds a task's marks for 10 minutes after its answer before it frees them, and only then can a
+record's next change be sent. That doesn't rest on the task still being remembered: a task
+answered near the end of its window could be forgotten before such a copy came back. The hold
+doesn't cover a group lost and made again, as a worker makes it when Redis has lost it (see "A lost
+group" in `legit-streams`' README): every entry left in the stream is handed out again at once, an
+old copy among them perhaps after its records' next change.
 
 For callers, the rule that follows: **a `task_id` is unique per index for all time**, and a caller
 never relies on a repeat's expiry for ordering. Send an id's **current value**, not its history, and
 send each change under a new `task_id` only once its previous task has been applied or refused for
-what it holds. After `internal` or `max_deliveries_exceeded`, when no answer comes, and after a
+what it holds, and no copy of it can still come back from a worker that died (the feeder below
+waits 10 minutes, twice the claim threshold). After `internal` or `max_deliveries_exceeded`, when no answer comes, and after a
 refusal that may pass later (`not_ready`, `log_full`, `unknown_index`), which isn't remembered,
 send the same task again under the **same** `task_id`. A caller that sends a change again under a
 new `task_id` after newer changes to the id can undo them, and the service can't tell; one that
@@ -1065,7 +1199,7 @@ stream would be applied when it came:
 ```php
 <?php
 // hamming_marks(record_id PRIMARY KEY, version, sent_version NULL, task_id NULL)
-// hamming_outbox(task_id PRIMARY KEY, task_name, options, enqueued, sent_at NULL)
+// hamming_outbox(task_id PRIMARY KEY, task_name, options, enqueued, sent_at NULL, answered_at NULL, applied NULL)
 //
 // The application's write, in the transaction that writes `images.pdq_hex` or deletes the row; it
 // never touches `task_id`, so a mark in flight stays claimed by its task:
@@ -1074,15 +1208,32 @@ stream would be applied when it came:
 
 function feed(PDO $db, Redis $redis): void
 {
-    // First, every task whose outcome isn't known: recorded but not known to be sent (a crash
+    // First, the tasks answered 10 minutes ago or more: a copy a worker held when it died comes
+    // back after the stream's claim threshold (300 s), and must be answered before a record's next
+    // change is sent, or it could land after it. Their marks are freed now; a mark still at the
+    // version an applied task sent is done...
+    $answered = $db->query("SELECT task_id, applied FROM hamming_outbox
+        WHERE answered_at < now() - interval '10 minutes'")->fetchAll();
+    foreach ($answered as $task) {
+        $db->beginTransaction();
+        if ($task['applied']) {
+            $db->prepare('DELETE FROM hamming_marks WHERE task_id = ? AND version = sent_version')
+                ->execute([$task['task_id']]);
+        }
+        $db->prepare('UPDATE hamming_marks SET task_id = NULL, sent_version = NULL WHERE task_id = ?')
+            ->execute([$task['task_id']]);
+        $db->prepare('DELETE FROM hamming_outbox WHERE task_id = ?')->execute([$task['task_id']]);
+        $db->commit();
+    }
+    // ...then every task whose outcome isn't known: recorded but not known to be sent (a crash
     // before XADD, or XADD failed), answered `internal` or `max_deliveries_exceeded` (see
     // `confirmed`), or sent 10 minutes ago and not answered, as when Redis lost the entry or its
-    // result. Each goes again under its own `task_id`: if the service applied it, it answers the
-    // copy as a repeat, with the same bytes; if not, it applies it now. 10 minutes is well within
-    // the service's `--repeat-window`, so a repeat is always recognised. Nothing new is claimed
-    // while one can't be sent.
+    // result. Each goes again under its own `task_id`: if the service remembers it, it answers the
+    // copy as a repeat, with the same bytes; if not, it applies it, setting its records to the
+    // values the service last got for them, since their marks are claimed by this task and no
+    // newer change of them has been sent. Nothing new is claimed while one can't be sent.
     $unknown = $db->query("SELECT task_id, task_name, options FROM hamming_outbox
-        WHERE NOT enqueued OR sent_at < now() - interval '10 minutes'");
+        WHERE answered_at IS NULL AND (NOT enqueued OR sent_at < now() - interval '10 minutes')");
     foreach ($unknown as $task) {
         enqueue($db, $redis, $task['task_id'], $task['task_name'], $task['options']);
     }
@@ -1150,24 +1301,24 @@ function confirmed(PDO $db, array $fields): void
         // `internal`, `max_deliveries_exceeded`, a refusal that may pass later (`not_ready`,
         // `log_full`, `unknown_index`) or a code this reader doesn't know: the change may stand, or
         // a copy of the task may still be applied. Its marks stay claimed and the task goes again
-        // under the same `task_id` at the next run. A task answered this way run after run is an
-        // alarm...
-        $db->prepare('UPDATE hamming_outbox SET enqueued = FALSE WHERE task_id = ?')->execute([$taskId]);
+        // under the same `task_id` at the next run, unless a copy was answered already. A task
+        // answered this way run after run is an alarm...
+        $db->prepare('UPDATE hamming_outbox SET enqueued = FALSE WHERE task_id = ? AND answered_at IS NULL')
+            ->execute([$taskId]);
         $db->commit();
         return;
     }
-    if ($fields['status'] === 'success') {
-        // A mark still at the version sent is done; one written again since is freed, and its new
-        // value goes in a later task...
-        $db->prepare('DELETE FROM hamming_marks WHERE task_id = ? AND version = sent_version')->execute([$taskId]);
+    $applied = $fields['status'] === 'success';
+    if ($applied) {
         $result = json_decode($fields['result'], true);
         $db->prepare("UPDATE settings SET value = GREATEST(value, ?) WHERE name = 'hamming_confirmed_seq'")
             ->execute([$result['seq']]);
     }
-    // Applied, or refused for what it holds (`conflict` is an alarm): the marks are freed, and a
-    // later run sends their records under a new task, with their values then...
-    $db->prepare('UPDATE hamming_marks SET task_id = NULL, sent_version = NULL WHERE task_id = ?')->execute([$taskId]);
-    $db->prepare('DELETE FROM hamming_outbox WHERE task_id = ?')->execute([$taskId]);
+    // Applied, or refused for what it holds (`conflict` is an alarm): answered. Its marks stay
+    // claimed for 10 minutes more, and `feed` then frees them: a mark still at the version sent is
+    // done, and one written again since goes in a later task, with its value then...
+    $db->prepare('UPDATE hamming_outbox SET answered_at = now(), applied = ? WHERE task_id = ? AND answered_at IS NULL')
+        ->execute([$applied ? 't' : 'f', $taskId]);
     $db->commit();
 }
 ```
@@ -1176,16 +1327,20 @@ The interleavings it is built for:
 
 - **A record written again while its task is in flight.** The write waits for the claim's lock if
   the claim is running, then raises `version` past `sent_version`; it doesn't free the mark. When
-  the task is confirmed, that mark doesn't match `version = sent_version`, so it isn't deleted: it
-  is freed, and the next run sends the record's value as it is then, or its removal. A record never
-  has two tasks in flight, so an older value can't land after a newer one.
+  the task's marks are freed, that mark doesn't match `version = sent_version`, so it isn't
+  deleted: it is freed, and the next run sends the record's value as it is then, or its removal. A
+  record never has two tasks in flight, so an older value can't land after a newer one.
 - **A crash, or a failed `XADD`, after the claim commits.** The task is in the outbox with its marks
   claimed, and `enqueued` false. The next run sends it again, same `task_id` and options, before it
   claims anything; if the first send did reach the stream, the service answers the second as a
   repeat. A crash after `XADD` and before `enqueued` is set does the same.
 - **No answer.** A task sent and not answered within 10 minutes, because Redis lost the task or
   its result, or a worker is down, is sent again under the same `task_id`. If both copies are
-  answered, the second is a repeat with the same bytes, and the reader handles one of them.
+  answered, the second is a repeat with the same bytes, or, if the service forgot the first, an
+  application of the same values; the reader handles the first answer and ignores the other.
+- **A copy held by a worker that died.** It comes back after the stream's claim threshold
+  (300 s), maybe after another copy was answered. The task's marks are held for 10 minutes after
+  its answer, so the records' next change is sent only after it, and lands after it.
 - **An answer that doesn't say.** `internal` and `max_deliveries_exceeded` leave the outcome
   unknown: the marks stay claimed by the task, which goes again under the same `task_id`.
 - **A refusal that may pass later.** `not_ready`, `log_full` and `unknown_index` apply nothing, and
@@ -1193,11 +1348,11 @@ The interleavings it is built for:
   no answer, or after `internal`) is applied when it comes. Were the marks freed and the record's
   newer value sent in a new task, that copy could land the older value after it. So the marks stay
   claimed and the task goes again under the same `task_id`; once it is applied, every copy is a
-  repeat. Only a success, or a refusal every copy gets, frees the marks, and only then can their
-  records go in a new task.
-- **A result read twice**, as results are at least once: the second finds no mark and no outbox row
-  for its task, and changes nothing. An `internal` read again after its task's success likewise
-  finds no row.
+  repeat or sets the same values. Only a success, or a refusal every copy gets, and 10 minutes
+  after it, frees the marks, and only then can their records go in a new task.
+- **A result read twice**, as results are at least once: the second finds its task answered
+  already, or gone, and changes nothing. An `internal` read after its task's success likewise
+  changes nothing.
 
 **Recovery.** A task's entries and its closing record are written in one call and made durable
 (`fdatasync`) together before its result is written. When `serve` opens a log it reads it to the end
@@ -1207,11 +1362,17 @@ task in it can be answered as a repeat: a task a process wrote before it died, a
 reads whole, is made durable before anything is answered from it. A failure there refuses the index.
 A cut task may still have been answered by nobody, and its redelivery applies it. Damage before the
 last task (a record that is torn or fails its checksum with whole records of a later task after it),
-or a whole record that breaks the format's rules (a `seq` that doesn't follow, counts that don't
-add up, a `task_id` twice), **refuses the index** rather than guessing: it serves nothing, `stats`
-says `refused`, why, and its code, searches get `not_ready` with `state: "refused"`, and the other
-indexes are served. **Damage inside the last task can't be told from a task that never finished**,
-and is cut: the log trusts that what `fdatasync` made durable reads back. The format is in the
+or a whole record, its checksum good, that breaks the format's rules (a `seq` that doesn't follow,
+counts that don't add up, a `task_id` twice) or holds what the format forbids (an operation, an
+outcome or a record kind it hasn't, a payload of another length), the log's last record included,
+**refuses the index** rather than guessing, with the byte it is at: it serves nothing, `stats`
+says `refused`, why, and its code (`invalid` or `damaged`), searches get `not_ready` with
+`state: "refused"`, and the other indexes are served. **Damage inside the last task can't be told
+from a task that never finished** (a record whose frame or checksum is wrong, or a file that ends
+inside one), and is cut: the log trusts that what `fdatasync` made durable reads back. Bytes inside
+an unfinished task are never read as records of their own: a record the format forbids that its
+entries' ids and values happen to hold, or that follows its torn point, is cut with the rest of it,
+so no value a caller chooses makes a crash refuse the index that way. The format is in the
 `service::log` module's documentation.
 
 **What happens when a write fails.** A write or `fdatasync` that fails is answered `internal`, which
@@ -1251,9 +1412,11 @@ with `--max-log-bytes` raised to hold it, and export a snapshot that covers it s
 a search reads without a lock: a value costs 16 bytes at 64 bits and 40 at 256 (its id and value),
 a removal 8, and an id changed again is held once in each level that has it until the levels are
 merged, so ids changed often cost more. A day of 200,000 changes holds 3.2 MB at 64 bits and 8 MB at
-256, and its log takes about 9 MB and 14 MB on disk (46 and 70 bytes an entry, and about 100 bytes
-a task); each task's `task_id` and answer, about 150 bytes, are kept in memory while it is
-remembered. Changes are scanned with every search: a million held added 0.3 ms to a quick search
+256, and its log takes about 9 MB and 14 MB on disk (46 and 70 bytes an entry, 38 a removal, and
+74 to 137 bytes a task, by its `task_id`); each task's `task_id` and answer are kept in memory while
+it is remembered, about 215 to 340 bytes for a 28-byte `task_id`, and from the swap that first finds
+it covered, about 95 to 140 more for when that was (see
+[Order and repeats](#changes-append-replace-and-remove)). Changes are scanned with every search: a million held added 0.3 ms to a quick search
 at 64 bits (see [Sizing](#sizing)).
 
 **What is guaranteed**, on this storage model: a local filesystem with a working `fdatasync`, atomic
@@ -1268,15 +1431,20 @@ process that does not fork. Then:
 - `internal` or `max_deliveries_exceeded` on a change, or no answer, means unknown: send it again
   under the same `task_id`, and it is answered from the log if it stood or applied if it didn't;
 
-- damage inside the last task can't be told from an unfinished write and is cut; damage before it
-  refuses the index.
+- damage inside the last task can't be told from an unfinished write and is cut; damage before it,
+  or a whole record the format forbids anywhere, refuses the index;
+- a snapshot is synced, with `CURRENT` and the set directory, before the log is shortened on its
+  strength.
 
 **What isn't:** a change answered with any other error isn't applied by that delivery, and is the
 caller's to send again, under the same `task_id` while another copy of it may still be delivered;
 a repeat after it was forgotten (see above), or a change sent again under a new `task_id`, is
 applied again; `covers_seq` is the exporter's word, and a snapshot that claims to cover a change it
-doesn't reflect loses that change, as the replay skips it; and `query` and `stats` on the command
-line read what is on disk, not what the writer has acknowledged.
+doesn't reflect loses that change, as the replay skips it (`CURRENT.sha256` catches a `covers_seq`
+damaged after it was written, not one written wrong); and `query` and `stats` on the command line
+read what is on disk, not what the writer has acknowledged. The order of the syncs before a
+shortening is checked by the tests through the calls a recorded file system sees, and the accept
+script's through the `sync` commands it runs; no test cuts a machine's power.
 
 ### Sizing
 
@@ -1401,8 +1569,9 @@ Log lines are JSON on standard error: the settings at start, each set's `CURRENT
 begun, served (with its record count, load and table times, the snapshot it replaced, the changes
 replayed over it and the `seq` it serves) or failed (with its code and reason), each neighbour table
 measured; for each change log, what was read at start and how many bytes and entries of an
-unfinished task were cut, a log refused and why, each shortening after a swap, and a write that
-failed; and a heartbeat every `--heartbeat` seconds (30): tasks by name (`append`, `replace` and
+unfinished task were cut, a log refused and why, each shortening after a swap, a snapshot served
+that couldn't be made durable (so the log wasn't shortened), and a write that failed; and a
+heartbeat every `--heartbeat` seconds (30): tasks by name (`append`, `replace` and
 `remove` among them), error results by `error_type`, queries, candidates read, queries cut by limit,
 time and size, and each lane's count, median and 99th percentile since the last heartbeat. In the
 heartbeat line, `errors` is a JSON object written as a string inside the JSON line, such as
@@ -1429,7 +1598,7 @@ covers the interval since the last one in the file. A `PATH` whose directory doe
 `serve` before it starts, with exit status 2.
 
 ```json
-{"format":1,"program":"legit-hamming","version":"0.1.4","state":"running","started_at":1796212800,
+{"format":1,"program":"legit-hamming","version":"0.1.5","state":"running","started_at":1796212800,
  "at":1796216400,"uptime_s":3600,"interval_s":30.001,"in_flight":1,
  "bulk":{"answered":1210,"failed":3,"rate_per_s":0.4,"median_us":48100,"p95_us":131000,"p99_us":262000},
  "fast":{"answered":902116,"failed":12,"rate_per_s":251.37,"median_us":281,"p95_us":529,"p99_us":861},
@@ -1603,7 +1772,7 @@ what [Running it as a service](#running-it-as-a-service), [A first run](#a-first
 The names are examples: the index `images-pdq`, the upload user `hamming-inbox`, the Redis unit
 `streams-redis` on port 6390, the private address `192.0.2.10`. The commands are for Debian and
 Ubuntu, run as root, from the crate's own directory: `cargo install` (below) leaves its source in
-cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hamming-0.1.4/`. `legit-hasher` ships the
+cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hamming-0.1.5/`. `legit-hasher` ships the
 same two Redis files, and one Redis may serve both kinds of worker.
 
 ### Redis
@@ -1663,7 +1832,7 @@ access-control list for these workers has been written or tested yet.
 ### Installing the program
 
 ```sh
-cargo install --locked legit-hamming --version 0.1.4 --features serve --root /usr/local
+cargo install --locked legit-hamming --version 0.1.5 --features serve --root /usr/local
 ```
 
 Keep the release before it for a rollback: for example, install each release under its own
@@ -1722,9 +1891,9 @@ then `CURRENT`, one line naming that same directory, by a second `rsync` once th
 ```sh
 id=2026-12-02T12-00-00Z
 # The snapshot, written by the exporter into ./$id/ with no CURRENT in it.
-rsync -a "$id" hamming-inbox@192.0.2.10:
-printf '%s\n' "$id" > CURRENT
-rsync -a CURRENT "hamming-inbox@192.0.2.10:$id/"
+rsync -a "$id" hamming-inbox@192.0.2.10: &&
+  printf '%s\n' "$id" > CURRENT &&
+  rsync -a CURRENT "hamming-inbox@192.0.2.10:$id/"
 ```
 
 The remote path is inside the inbox `rrsync` was given. Never pass `--delete` or `--inplace`, and
@@ -1755,16 +1924,29 @@ writing. Once a minute, under that lock so one run works at a time, for each set
   is renamed out of the inbox into `staging/<set>/`, out of the uploader's reach, and checked
   there. It is rejected if its name isn't a snapshot name (the rule `CURRENT` follows, see
   [Indexes, subsets and snapshots on disk](#indexes-subsets-and-snapshots-on-disk), and never
-  `CURRENT`, `CURRENT.new` or a name ending `.reason.json`), if its `CURRENT` doesn't name its own
+  `CURRENT`, `CURRENT.new`, `CURRENT.sha256`, `CURRENT.sha256.new` or a name ending
+  `.reason.json`), if its `CURRENT` doesn't name its own
   directory, if it holds anything but plain files (a symbolic link or a directory), or if a
   snapshot of that name was already accepted.
 - Otherwise it is made root's, its files mode 0644, its own `CURRENT` removed, and it is checked
   with `legit-hamming verify` run as `nobody`, never as root, for at most 30 minutes. A sound
-  snapshot is renamed into the set, and the set's `CURRENT` is replaced last: written to
-  `CURRENT.new`, then renamed over `CURRENT`. The worker serves it at its next read of `CURRENT`.
-  Only then is it counted as accepted and are older snapshots pruned. If `CURRENT` can't be
-  replaced, the snapshot leaves the set for the rejected ones, what `CURRENT` named stays served,
-  and nothing is pruned.
+  snapshot's files and directory are synced, 256 names to a `sync`, so a snapshot of tens of
+  thousands of parts passes no limit on a command's arguments, and it is renamed into the set and
+  its time set to now; its directory and the set and staging directories are synced; the
+  manifest's SHA-256 is written to `CURRENT.sha256`, and the set's `CURRENT` is replaced last, each
+  written to a `.new` file, synced, then renamed over the old; and the set directory is synced
+  again. A sync is `sync FILE...`, an fsync of each file and directory named (GNU coreutils 8.24
+  and later; an older `sync` ignores its arguments and syncs every filesystem). The worker serves
+  it at its next read of `CURRENT`. Only then is it counted as accepted and are older snapshots
+  pruned. If any sync before `CURRENT` is replaced fails, or the manifest's sum can't be read, or
+  `CURRENT.sha256` or `CURRENT` can't be replaced, the snapshot goes to the rejected ones with the
+  step that failed as its reason, what `CURRENT` named stays served, and nothing is pruned. When it
+  was `CURRENT` that failed, `CURRENT.sha256`, by then holding the rejected snapshot's sum, is
+  removed and the set directory synced, so the worker loads what `CURRENT` names without the check
+  until the next acceptance writes both; a failure there is a `FAILED` line. If the set
+  directory's last sync fails, after `CURRENT` names it, the snapshot is served and stays, but it
+  isn't counted as accepted and nothing is pruned, so the snapshot the old `CURRENT` named is still
+  there should a power loss bring that `CURRENT` back; the run says so with a `FAILED` line.
 - A rejected snapshot goes to `rejected/<set>/<name>`, with `<name>.reason.json` beside it saying
   why. What a run interrupted in the middle left in staging is rejected at the next run, never
   served; a symbolic link there is only removed, never followed. The two newest accepted
@@ -1820,6 +2002,15 @@ cat /run/legit-hamming/stats.json
   to 4 MiB.
 - With `--state-dir`, one process serves an index: see "How many workers" under
   [Running it under a supervisor](#running-it-under-a-supervisor).
+- With `--state-dir`, the worker's user must be able to **read**, not only search, the set
+  directory, each snapshot's directory and every file in it, and the filesystem must sync a
+  directory opened to read: before it shortens its log on a snapshot's strength, the worker opens
+  each of them and syncs it. The directories and modes here (0755 and 0644, root's) allow that. A
+  directory of another owner's with mode 0711 or 0751, or a filesystem that refuses a directory's
+  sync, makes every shortening fail: the log line `A snapshot is served, but couldn't be made
+  durable`, at error level, and `changes.log.not_shortened` in `stats`, say which path and why.
+  Ignored, it costs no change, but the log only grows, and once it reaches `--max-log-bytes` every
+  change is refused with `log_full`.
 
 Until the first snapshot is accepted, every search is answered `not_ready`, as designed.
 
@@ -1858,6 +2049,56 @@ pid="$(systemctl show -p MainPID --value legit-hamming)"
 tr '\0' ' ' < "/proc/$pid/cmdline"; echo
 systemctl cat legit-hamming | sed -n 's/^ExecStart=//p' | grep -v '^$' | tail -n 1
 ```
+
+### Upgrading from 0.1.4
+
+Install 0.1.5 for both the worker and the accept script's `BIN`, and the accept script over the old
+one; the units, `accept.conf` and the directories are unchanged. Drain and restart the worker as
+[Before restarting the worker](#before-restarting-the-worker) says. Then:
+
+- A snapshot or change log 0.1.4 wrote loads unchanged, and the task and result formats are the
+  same.
+- The accept script writes `CURRENT.sha256` beside each set's `CURRENT` from its next acceptance
+  on, and syncs every step; a 0.1.5 worker checks the manifest against it, a 0.1.4 worker ignores
+  it, so the script may be installed first.
+- `--repeat-window` counts from the swap that covers a task, no longer from when it was applied, so
+  receipts are kept longer. A receipt first covered at one swap is kept until the first later swap
+  at least a window after it: the receipts kept are about the tasks between two covering swaps, or
+  a window's, whichever is longer. 0.1.4 dropped at a swap every covered receipt older than a
+  window, so with one covering snapshot a day and the default hour it dropped almost all of them;
+  0.1.5 keeps a whole day's tasks' receipts until the next day's swap. A kept receipt takes 73
+  bytes and its `task_id` in the log (74 to 137 bytes; 8 more for each conflicting id a conflict
+  lists), counted toward `--max-log-bytes`, and about 310 to 480 bytes in memory for a 28-byte
+  `task_id` (see [Order and repeats](#changes-append-replace-and-remove) for where each comes from).
+  The first swap after the restart starts the window again for every task already covered.
+- So check `--max-log-bytes` before upgrading: it must hold one interval's whole tasks plus the
+  previous interval's receipts. From `stats` on the running 0.1.4 worker, read just before a
+  covering swap: `changes.log.bytes` is about one interval's whole tasks, and `changes.log.tasks`
+  how many tasks that interval had. The 0.1.5 log just before a swap is about `bytes` plus `tasks`
+  × (73 + the `task_id`'s length), and one largest task more: keep that under the bound with room
+  to spare. Day by day, 2,000 tasks of 100 records add 0.2 MB; 200,000 tasks of one record each,
+  with 28-byte `task_id`s, add 20 MB to the log and 60 to 95 MB of memory.
+- With `--state-dir`, the worker's user now needs read permission on the set directory, each
+  snapshot's directory and every file in it, and a filesystem that syncs a directory: before it
+  shortens its log the worker opens each of them and syncs it, where 0.1.4 read the files by name
+  only. A directory it may search but not read (mode 0711 or 0751 of another owner), or a
+  filesystem that refuses a directory's sync, makes every shortening fail: the log line `A snapshot
+  is served, but couldn't be made durable`, at error level, and `changes.log.not_shortened` in
+  `stats`. Ignored, the log only grows until changes are refused with `log_full`. The layout under
+  [Deploying](#deploying) allows it.
+- The memory check before a load, as well as the table budget, now takes the tightest limit of the
+  process's cgroup and every cgroup above it, so a snapshot that loaded under 0.1.4 can fail to load
+  with `memory` under a limit set on a slice above the worker's unit: check that limit against the
+  snapshot's records (see [Sizing](#sizing)).
+- With a change's result allowance at 5 KiB, a change task whose echoed fields (`metadata` and the
+  rest) leave between 4 and 5 KiB of its result entry is now `invalid_task`, where 0.1.4 applied it.
+- A change log whose last record is whole, its checksum good, but holds what the format forbids is
+  now refused (`invalid`) where 0.1.4 cut it. No write of either version makes one; a log refused
+  this way is damaged, and is repaired by hand before the index is served. Bytes inside an
+  unfinished task are not records of their own: a frame the format forbids that a caller's values
+  held, in a task torn by a crash, is cut with the task, as 0.1.4 cut it.
+- A worker refuses transport limits whose entry bound is under 69 KiB (64 KiB for the envelope and
+  5 KiB for a change's result), where 0.1.4 took 68 KiB. The default bound is 64 MiB.
 
 ### What the application owns
 
@@ -1927,8 +2168,13 @@ symbolic links, plain files and directories where they don't belong; an upload s
 to another directory just before it is moved, which is removed with that directory untouched; a
 lock that is a symbolic link, which stops the script; a name accepted twice; bad
 and reserved names; pruning, counted from acceptance rather than the times an upload carried, and
-never removing the snapshot served; a `CURRENT` that can't be replaced, which keeps what it named
-and prunes nothing; what an interrupted run left in staging, and a link there, removed with its
+never removing the snapshot served; the order of every `sync` it runs, through a `sync` first in
+`PATH` that notes what it was given and what `CURRENT` named at the time, and one that fails the
+set's last sync, which keeps both snapshots and counts nothing; a failed sync of a snapshot's
+files, of 300 parts synced in two batches, a manifest whose sum can't be read, and a failed sync of
+the set and staging directories after the move, each rejecting the snapshot and keeping what was
+served and pruning nothing; `CURRENT.sha256`, checked with `sha256sum --check`; a `CURRENT` that
+can't be replaced, which keeps what it named, removes the new sum and prunes nothing; what an interrupted run left in staging, and a link there, removed with its
 target untouched; settings refused; and
 a second run while one holds the lock. They check that every flag in a unit is one `serve --help`
 lists, that byte flags are plain digits, that the two worker units differ only in their user and
@@ -1941,6 +2187,49 @@ the script runs; on other systems the suite checks the unit files and the exampl
 not run the script.
 
 ## Changes
+
+### 0.1.5
+
+No search result changes. Durability and recovery fixes from an outside review; the snapshot, log
+and task formats are unchanged, and a snapshot or log 0.1.4 wrote loads unchanged.
+
+Behavior changes an operator must know. `--repeat-window` (`LoadConfig::repeat_window`) keeps its
+name and default, 1 hour, and now counts from the swap of a snapshot that covers a task, not from
+when the task was applied, so a repeat is recognized for at least that long after the export that
+covers it is served; the README no longer says a repeat is always recognized. Receipts are kept
+longer for it: those first covered at one swap until the first later swap at least a window after
+it, about the tasks between two covering swaps, or a window's, whichever is longer, each in the log
+and counted toward `--max-log-bytes`. A change log whose last record is whole, its checksum good,
+but holds what the format forbids now refuses its index (`invalid`, naming the byte), as the README
+said, where it was cut; bytes inside an unfinished task are never read as records of their own, so
+a frame of that kind a caller's value holds is cut with the task. Before it shortens its log a
+worker opens each file and directory of the snapshot, and the set directory, to sync them, so its
+user needs read permission on them; a sync that fails is logged at error level, and `stats` gives
+it in the new field `changes.log.not_shortened` (the format stays 1). The load's own memory check,
+like the table budget, takes the limits of the cgroups above the process's, so a snapshot that
+loaded can fail with `memory`; and a change task whose echoes leave between 4 and 5 KiB of its
+result entry is `invalid_task` where it was applied.
+
+`snapshot::write` writes the manifest to `.MANIFEST.json.new`, syncs it, renames it into place and
+syncs the directory, and a test checks it never writes the manifest through its name. Before a worker shortens its log on the strength of a snapshot, it syncs the
+snapshot's parts, manifest and directory, `CURRENT` and the set directory; a failed sync leaves the
+log whole, with the new event `Event::NotShortened`. The accept script syncs each step, a
+snapshot's files 256 to a `sync`, and writes `CURRENT.sha256`, the manifest's SHA-256, which a load checks when it names the snapshot `CURRENT`
+names (`service::CURRENT_SHA256`); `service::publish` does the same from Rust. If `CURRENT` can't be
+replaced after `CURRENT.sha256` was, the script removes the new sum. The table budget and the load's
+memory check read the memory limits of the cgroups above the process's too, cgroup v2 only, and no
+limit for a cgroup path holding `..` or `.`. A swap no longer copies every covered `task_id`. A search whose time budget is spent
+before it starts is cut on every variant, small scans included. A change's result allowance is
+5 KiB, which holds the largest conflict (4,392 bytes), where 4 KiB didn't. `probes` saturates
+whatever the chunk width, and two scans and a table build no longer overflow a position at 2³² − 1
+records in a build with overflow checks. A reader's `stats` gives the log as it replayed it, one
+position. The documentation says `observe` must not apply a change, that `plan` can differ between
+`query` and `serve`, and which of an empty snapshot's two forms `snapshot::write` writes. The README's
+feeder holds a task's marks for 10 minutes after its answer, so a copy a worker held when it died
+is answered before the records' next change is sent; its exporter checks every write, sync and
+rename. The opening section's scan of about 90 million 64-bit hashes takes about 39 ms, as the
+tables under [Which plan wins](#which-plan-wins) and
+[Scan or index](#scan-or-index-how-planned-chooses) give; it said 42 ms. Built on `legit-streams` 0.1.5. [Upgrading from 0.1.4](#upgrading-from-014) says what a host does.
 
 ### 0.1.4
 
@@ -2013,7 +2302,7 @@ The tests need no network and no service: the search service is tested in proces
 worker on `legit-streams`' in-memory Redis double, with every error type, each limit at and just
 over its bound, replies cut by limit, size and time, a swap while searches run, broken snapshots and
 `CURRENT` files, and `stats` in each state; the `legit-hamming` program is run for each command,
-and `query` and `serve` are checked to give the same bytes. They check every variant on every path
+and `query` and `serve` are checked to give the same bytes over the same tables. They check every variant on every path
 the running CPU has against the reference, so on a CPU with no vector instructions they still pass,
 on the scalar path, and on Arm they check both NEON kernels. They write snapshots under the
 system's temporary directory and remove them. The README's example runs as a doctest, and a test

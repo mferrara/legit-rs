@@ -12,9 +12,10 @@ Wants=network-online.target
 DynamicUser=yes
 # LEGIT_HASHER_REDIS_URL, so the password is never on the command line. Root only, mode 0600.
 EnvironmentFile=/etc/legit-hasher/env
-# Four jobs at 50 million pixels need about 3.1 GB (see "Sizing a worker"). For small images
-# fetched by URL, raise --jobs to several times the cores and lower --max-pixels, keeping
-# jobs x (fetch + 16 MiB + 14 x pixels) under MemoryMax.
+# Four jobs at 50 million pixels need about 3.7 GB with inline image_data (see "Sizing a
+# worker"). For small images fetched by URL, raise --jobs to several times the cores and lower
+# --max-pixels, keeping jobs x (fetch + 16 MiB + 14 x pixels + 128 MiB) under MemoryMax, the
+# last term for tasks that carry image_data.
 ExecStart=/usr/local/bin/legit-hasher serve --jobs 4 --max-pixels 50000000 --allow-hosts-file /etc/legit-hasher/hosts --stats-file /run/legit-hasher/stats.json
 # /run/legit-hasher, made at each start, for the stats file; 0755 so a collector can read it.
 RuntimeDirectory=legit-hasher

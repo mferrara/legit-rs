@@ -389,3 +389,42 @@ fn the_double_shows_its_streams_but_never_their_contents() {
     assert!(shown.contains("tasks"), "{shown}");
     assert!(!shown.contains("secret value"), "{shown}");
 }
+
+#[test]
+fn the_largest_entry_id_overflows_nothing() {
+    let largest = EntryId::new(u64::MAX, u64::MAX);
+    // Reading after the largest id finds nothing...
+    let (streams, _) = double();
+    add(&streams, "a");
+    assert_eq!(streams.xread(S, largest, 10, None), Ok(Vec::new()));
+
+    // ...and a stream at the clock's end goes on in sequence.
+    let clock = Clock::manual(u64::MAX);
+    let streams = MemoryStreams::with_clock(clock);
+    assert_eq!(add(&streams, "a"), EntryId::new(u64::MAX, 0));
+    assert_eq!(add(&streams, "b"), EntryId::new(u64::MAX, 1));
+    streams.xgroup_create(S, G).expect("group");
+    assert_eq!(streams.xreadgroup(S, G, "c", 10, None).expect("read").len(), 2);
+    assert_eq!(streams.xreadgroup(S, G, "c", 10, None), Ok(Vec::new()));
+    let backlog = streams.group_backlog(S, G).expect("backlog").expect("the double tells");
+    assert_eq!(backlog.waiting(), Some(Waiting::Exact(0)));
+}
+
+#[test]
+fn a_destroyed_group_takes_its_pending_list_and_leaves_the_entries() {
+    let (streams, _) = double();
+    streams.xgroup_create(S, G).expect("group");
+    let id = add(&streams, "a");
+    streams.xreadgroup(S, G, "c", 1, None).expect("read");
+    assert!(streams.xgroup_destroy(S, G));
+    assert!(!streams.xgroup_destroy(S, G), "gone already");
+    assert!(matches!(streams.xpending_entry(S, G, id), Err(Error::NoGroup { .. })));
+    // Made again from the start, it delivers the entry again, as a first delivery...
+    streams.xgroup_create(S, G).expect("group again");
+    let again = streams.xreadgroup(S, G, "c", 1, None).expect("read");
+    assert_eq!(again.iter().map(|entry| entry.id).collect::<Vec<_>>(), [id]);
+    assert_eq!(
+        streams.xpending_entry(S, G, id).expect("pending").map(|p| p.deliveries),
+        Some(1)
+    );
+}

@@ -21,6 +21,10 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// let error = Task::from_fields(vec![("v".to_owned(), "2".to_owned())]).unwrap_err();
 /// assert_eq!(error, Error::UnsupportedVersion("2".to_owned()));
 /// assert_eq!(error.to_string(), "the envelope is version `2`; this crate reads version `1`");
+///
+/// // A `v` that isn't a number is never repeated: the error is logged and sent back...
+/// let error = Task::from_fields(vec![("v".to_owned(), "https://example.com/?token=secret".to_owned())]).unwrap_err();
+/// assert_eq!(error, Error::UnsupportedVersion(String::new()));
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -51,7 +55,9 @@ pub enum Error {
         /// The field's name, with any invalid bytes replaced.
         field: String,
     },
-    /// A task envelope whose `v` isn't `1`, the only version this crate speaks.
+    /// A task envelope whose `v` isn't `1`, the only version this crate speaks. It holds the `v`
+    /// as sent when that is a number of 1 to 9 ASCII digits, and is empty otherwise: the error is
+    /// logged and written into an error result, and carries no other value of a field.
     UnsupportedVersion(String),
     /// A field whose value the contract doesn't allow, such as a result `status` other than
     /// `success` or `error`.
@@ -89,9 +95,10 @@ pub enum Error {
     InvalidConfig(String),
     /// The worker couldn't start a thread it needs.
     Thread(String),
-    /// A fast-lane call got no reply within its timeout. The caller has taken its task back and
-    /// deleted its reply key, and the worker skips the task once its deadline passes, so nothing
-    /// is left to wait for: fall back, such as to a slower path or an error for the user.
+    /// A fast-lane call got no reply within its timeout. The caller has tried to take its task
+    /// back and to delete its reply key, best effort; a worker skips the task once its deadline
+    /// passes, and a reply that comes anyway expires with its key. Nothing is left to wait for:
+    /// fall back, such as to a slower path or an error for the user.
     Timeout {
         /// The task's id.
         task_id: String,
@@ -112,6 +119,12 @@ impl fmt::Display for Error {
             Self::EmptyField(field) => write!(f, "the envelope's `{field}` field is empty"),
             Self::DuplicateField(field) => write!(f, "the envelope names the `{field}` field twice"),
             Self::InvalidUtf8 { field } => write!(f, "the envelope's `{field}` field isn't UTF-8"),
+            Self::UnsupportedVersion(version) if version.is_empty() => {
+                write!(
+                    f,
+                    "the envelope's `v` isn't a version number; this crate reads version `1`"
+                )
+            }
             Self::UnsupportedVersion(version) => {
                 write!(f, "the envelope is version `{version}`; this crate reads version `1`")
             }

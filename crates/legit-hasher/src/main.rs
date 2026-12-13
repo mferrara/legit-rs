@@ -5,10 +5,12 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use legit_hasher::{DEFAULT_MAX_LINE_BYTES, Finished, Info, RunConfig, Settings, Summary};
 
+mod flags;
 #[cfg(feature = "serve")]
 mod serve_command;
 
@@ -27,18 +29,22 @@ Usage:
 Input and output (run, distance):
   --input FILE            read from FILE rather than standard input
   --output FILE           write to FILE rather than standard output
+  --max-line-bytes N      the longest line read (default: 8388608, most: 1073741824); a
+                          longer one is an invalid_request result, never held whole.
+                          Also for info
 
 Run:
   --jobs N                hash N requests at once (default: the available cores)
   --unordered             write each result as it finishes, not in request order
   --timings               add the time each step took, in microseconds
   --resume                skip requests whose ids already have a result in --output,
-                          and append to it; a torn last line is cut and redone
+                          and append to it; a torn last line is cut and redone. The
+                          output must be this runner's, from the same input and
+                          definitions, or the run stops
   --retry-failed          with --resume, run the failed requests again too
   --progress SECONDS      report progress on standard error at this interval
 
 Limits (run, info):
-  --max-line-bytes N      the longest request line read (default: 8388608)
   --max-pixels N          refuse images of more pixels as too_large, and images whose
                           size can't be read before decoding (default: none)
   --max-text-bytes N      refuse longer texts as too_large (default: none; the line
@@ -98,8 +104,17 @@ Serve:
 Memory: on 64-bit Linux with glibc, run and serve keep freed memory for reuse; set
 LEGIT_HASHER_MALLOC=default, or GLIBC_TUNABLES, to keep glibc's own settings.
 
+Switches, such as --resume, take no value: --resume=false is refused, not ignored.
+A flag that takes a value takes the next argument, or the text after `=`; a next
+argument that begins with `--` is refused as a value, so --output --resume is a
+mistake. Write such a value after `=`: --output=--resume.
+Before any request is read, no error quotes anything read from the command line
+or from a file a flag names: it names the flag, or an argument or line by its
+position.
+
 Exit status: 0 when every request succeeded, 1 when any request or definition
-failed (each failure is a result line), 2 when the run itself couldn't go on.
+failed (each failure is a result line; resuming, a failure kept from before counts
+too), 2 when the run itself couldn't go on.
 `serve` exits 0 after a clean stop on a signal, and 2 when it couldn't run.
 
 The request and result formats are in the README: https://docs.rs/legit-hasher
@@ -171,9 +186,9 @@ fn main() -> ExitCode {
     }
     let rest: Vec<String> = arguments.collect();
     let result = match command.as_deref() {
-        Some("run") => parse(&rest, &RUN_FLAGS).and_then(|arguments| run(&arguments)),
-        Some("distance") => parse(&rest, &["--input", "--output"]).and_then(|arguments| distance(&arguments)),
-        Some("info") => parse(&rest, INFO_FLAGS).and_then(|arguments| info(&arguments)),
+        Some("run") => parse(&rest, flags::RUN).and_then(|arguments| run(&arguments)),
+        Some("distance") => parse(&rest, flags::DISTANCE).and_then(|arguments| distance(&arguments)),
+        Some("info") => parse(&rest, flags::INFO).and_then(|arguments| info(&arguments)),
         #[cfg(feature = "serve")]
         Some("serve") => serve_command::serve(&rest),
         #[cfg(not(feature = "serve"))]
@@ -188,7 +203,9 @@ fn main() -> ExitCode {
             println!("legit-hasher {}", env!("CARGO_PKG_VERSION"));
             Ok(ExitCode::SUCCESS)
         }
-        Some(other) => Err(Usage(format!("there's no command `{other}`"))),
+        Some(_) => Err(Usage(
+            "the first argument isn't a command; it isn't shown, as it may hold a value".to_owned(),
+        )),
     };
     result.unwrap_or_else(|Usage(message)| {
         if message == HELP_ASKED {
@@ -200,73 +217,145 @@ fn main() -> ExitCode {
     })
 }
 
-const RUN_FLAGS: [&str; 11] = [
-    "--input",
-    "--output",
-    "--jobs",
-    "--unordered",
-    "--timings",
-    "--resume",
-    "--retry-failed",
-    "--progress",
-    "--max-line-bytes",
-    "--max-pixels",
-    "--max-text-bytes",
-];
-
-/// The flags `info` takes: the limits, and with the `serve` feature the user agent.
-const INFO_FLAGS: &[&str] = &[
-    "--max-line-bytes",
-    "--max-pixels",
-    "--max-text-bytes",
-    #[cfg(feature = "serve")]
-    "--user-agent",
-];
-
 fn parse(rest: &[String], allowed: &[&str]) -> Result<Arguments, Usage> {
     let mut arguments = Arguments::default();
-    let mut iter = rest.iter();
-    while let Some(flag) = iter.next() {
-        let (flag, inline) = match flag.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
-            _ => (flag.as_str(), None),
-        };
+    let mut iter = rest.iter().enumerate();
+    while let Some((position, argument)) = iter.next() {
+        let (flag, inline) = split_flag(argument);
         if matches!(flag, "--help" | "-h") {
+            switch(flag, inline)?;
             return Err(Usage(HELP_ASKED.to_owned()));
         }
         if !allowed.contains(&flag) {
-            return Err(Usage(format!("`{flag}` isn't an option here")));
+            return Err(not_an_option(flag, position));
         }
-        let mut value = || {
-            inline
-                .clone()
-                .or_else(|| iter.next().cloned())
-                .ok_or_else(|| Usage(format!("`{flag}` needs a value")))
-        };
+        let mut value = || flag_value(flag, inline, &mut iter);
         match flag {
             "--input" => arguments.input = Some(PathBuf::from(value()?)),
             "--output" => arguments.output = Some(PathBuf::from(value()?)),
             "--jobs" => arguments.jobs = Some(number(flag, &value()?, 1)?),
             "--progress" => arguments.progress = Some(Duration::from_secs(number(flag, &value()?, 1)?)),
-            "--max-line-bytes" => arguments.max_line_bytes = Some(number(flag, &value()?, 1)?),
+            "--max-line-bytes" => {
+                arguments.max_line_bytes = Some(number_within(flag, &value()?, 1, MOST_LINE_BYTES)?);
+            }
             "--max-pixels" => arguments.max_pixels = Some(number(flag, &value()?, 1)?),
             "--max-text-bytes" => arguments.max_text_bytes = Some(number(flag, &value()?, 0)?),
             "--user-agent" => arguments.user_agent = Some(value()?),
-            "--unordered" => arguments.unordered = true,
-            "--timings" => arguments.timings = true,
-            "--resume" => arguments.resume = true,
-            _ => arguments.retry_failed = true,
+            "--unordered" => arguments.unordered = switch(flag, inline)?,
+            "--timings" => arguments.timings = switch(flag, inline)?,
+            "--resume" => arguments.resume = switch(flag, inline)?,
+            _ => arguments.retry_failed = switch(flag, inline)?,
         }
     }
     Ok(arguments)
 }
 
-fn number<T: std::str::FromStr + PartialOrd + From<u8>>(flag: &str, text: &str, least: u8) -> Result<T, Usage> {
-    match text.parse::<T>() {
-        Ok(value) if value >= T::from(least) => Ok(value),
-        _ => Err(Usage(format!(
-            "`{flag}` takes a whole number of at least {least}, not `{text}`"
+/// The most `--max-line-bytes` takes: 1 GiB, far past any request a caller sends, and small enough
+/// that every sum and product the runner makes of it, such as the line limit plus the 1 MiB a result
+/// may add when resuming, or twice the limit in `info`, fits in a `usize` of 32 bits as well. The
+/// arithmetic saturates regardless, for a library caller that passes more.
+const MOST_LINE_BYTES: usize = 1 << 30;
+
+/// The longest flag name a usage error quotes.
+const MOST_QUOTED_FLAG: usize = 40;
+
+/// An argument as a flag and the value written after its `=`, if any: `--jobs=4` is `--jobs` and
+/// `4`. Only an argument that begins with `--` has a value after `=`.
+fn split_flag(argument: &str) -> (&str, Option<&str>) {
+    match argument.split_once('=') {
+        Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
+        _ => (argument, None),
+    }
+}
+
+/// The usage error for `flag`, the argument at `position` (counting from 0 after the command), when
+/// it isn't an option of the command. It quotes the flag only when it is written as one: a `-`
+/// and at most 40 letters, digits and `-`. Anything else may be a value whose flag was left out, a
+/// Redis URL with its password for one, so it is named by its position alone, never its text.
+fn not_an_option(flag: &str, position: usize) -> Usage {
+    let written_as_a_flag = flag.starts_with('-')
+        && flag.len() <= MOST_QUOTED_FLAG
+        && flag.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    let position = position + 1;
+    if written_as_a_flag {
+        Usage(format!("`{flag}` isn't an option here"))
+    } else if flag.starts_with('-') {
+        Usage(format!(
+            "argument {position} after the command isn't an option here; it isn't shown, as it may hold a value"
+        ))
+    } else {
+        Usage(format!(
+            "argument {position} after the command is a value no flag takes; it isn't shown, as it may hold a \
+             password, and a flag that takes a value takes only the one argument after it"
+        ))
+    }
+}
+
+/// The value of `flag`: the text after its `=` when written so, or else the next argument. A next
+/// argument that begins with `--` is another flag, not this one's value, so it's refused: a value
+/// that begins with `--` is written after `=`. The usage error never quotes a value.
+fn flag_value<'a>(
+    flag: &str,
+    inline: Option<&str>,
+    rest: &mut impl Iterator<Item = (usize, &'a String)>,
+) -> Result<String, Usage> {
+    if let Some(inline) = inline {
+        return Ok(inline.to_owned());
+    }
+    match rest.next() {
+        Some((_, next)) if next.starts_with("--") => Err(Usage(format!(
+            "`{flag}` needs a value, and the argument after it is another flag; write `{flag}=VALUE` for a value \
+             that begins with `--`"
         ))),
+        Some((_, next)) => Ok(next.clone()),
+        None => Err(Usage(format!("`{flag}` needs a value"))),
+    }
+}
+
+/// A switch, such as `--resume`: on when it's given, off when it isn't, so it takes no value. One
+/// written with a value (`--allow-http=false`, `--resume=`) is a mistake rather than a switch
+/// turned on, since the value would otherwise be ignored whatever it said. The usage error doesn't
+/// quote the value, which may be one meant for another flag. Returns `true`, the switch's setting,
+/// when `inline` is `None`.
+fn switch(flag: &str, inline: Option<&str>) -> Result<bool, Usage> {
+    match inline {
+        None => Ok(true),
+        Some(_) => Err(Usage(format!(
+            "`{flag}` is a switch and takes no value: give `{flag}` alone to turn it on, and leave it out to keep \
+             it off"
+        ))),
+    }
+}
+
+/// A whole number type a flag takes, with its largest value.
+trait Whole: std::str::FromStr + PartialOrd + From<u8> + std::fmt::Display + Copy {
+    /// The largest value of the type.
+    const MOST: Self;
+}
+
+impl Whole for u32 {
+    const MOST: Self = Self::MAX;
+}
+
+impl Whole for u64 {
+    const MOST: Self = Self::MAX;
+}
+
+impl Whole for usize {
+    const MOST: Self = Self::MAX;
+}
+
+/// The whole number `text` gives `flag`, at least `least`.
+fn number<T: Whole>(flag: &str, text: &str, least: u8) -> Result<T, Usage> {
+    number_within(flag, text, least, T::MOST)
+}
+
+/// The whole number `text` gives `flag`, from `least` to `most`. The usage error states the flag
+/// and the range, never the text, which may be a value meant for another flag.
+fn number_within<T: Whole>(flag: &str, text: &str, least: u8, most: T) -> Result<T, Usage> {
+    match text.parse::<T>() {
+        Ok(value) if value >= T::from(least) && value <= most => Ok(value),
+        _ => Err(Usage(format!("`{flag}` takes a whole number from {least} to {most}"))),
     }
 }
 
@@ -274,22 +363,60 @@ fn input(arguments: &Arguments) -> Result<Box<dyn BufRead + Send>, Usage> {
     match &arguments.input {
         Some(path) if path.as_os_str() != "-" => File::open(path)
             .map(|file| Box::new(BufReader::with_capacity(1 << 16, file)) as Box<dyn BufRead + Send>)
-            .map_err(|error| Usage(format!("couldn't open `{}`: {error}", path.display()))),
+            .map_err(|error| Usage(format!("couldn't open the `--input` file: {error}"))),
         _ => Ok(Box::new(BufReader::with_capacity(1 << 16, io::stdin()))),
     }
 }
 
-fn exit(summary: Summary) -> ExitCode {
-    if summary.failed > 0 {
+/// The exit status of a run or a comparison: `1` when any line failed, this run's or, resuming, one
+/// kept from before, since a failed request is failed whichever run answered it.
+fn exit(summary: Summary, kept_failed: u64) -> ExitCode {
+    if summary.failed > 0 || kept_failed > 0 {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
     }
 }
 
+/// Why the output given to `--output` can't be resumed, as [`Finished::load_with_limit`]'s error
+/// says it but naming the flag rather than the path, which is the flag's value: by the flag, the
+/// line and the reason, or the operating system's own error. A temporary file of another retry is
+/// named by the pattern of its name. Nothing read from the output, or from its directory, is quoted.
+fn resume_refused(error: &legit_hasher::Error) -> String {
+    use legit_hasher::Error;
+    match error {
+        Error::Io { source, .. } => format!("the `--output` file couldn't be resumed: {source}"),
+        Error::NotAResult { line, .. } => format!(
+            "line {line} of the `--output` file isn't a result line, so it can't be resumed; check the file is this \
+             runner's output"
+        ),
+        Error::NotResumable { line, reason, .. } => {
+            format!("line {line} of the `--output` file can't be resumed: {reason}")
+        }
+        // The file is named by the pattern this program chose, never by its name as listed: the
+        // output's name is the flag's value, and the process id is read from the directory...
+        Error::ResumeInProgress { .. } => "beside the `--output` file is a temporary file of another \
+             `--retry-failed` of it, named for it plus `.resume-tmp` and perhaps a process id: one may be running, or \
+             an earlier one was stopped before it finished; once sure none is running, delete it and retry"
+            .to_owned(),
+        // No other error comes of loading an output; should one, it is said without its text...
+        _ => "the `--output` file couldn't be resumed".to_owned(),
+    }
+}
+
 fn fatal(error: &legit_hasher::Error) -> ExitCode {
     eprintln!("legit-hasher: {error}");
     ExitCode::from(2)
+}
+
+/// How a run ended, as its thread tells the main thread.
+enum Ended {
+    /// The run finished, or stopped on an error.
+    Run(Result<Summary, legit_hasher::Error>),
+    /// The run ended early on an error, which the message gives: the output couldn't be written,
+    /// or a resumed result doesn't answer its request. What it wrote before is flushed; the run
+    /// may still be waiting on its input.
+    Output(String),
 }
 
 fn run(arguments: &Arguments) -> Result<ExitCode, Usage> {
@@ -314,49 +441,97 @@ fn run(arguments: &Arguments) -> Result<ExitCode, Usage> {
     };
     let reader = input(arguments)?;
     let finished = match (&arguments.output, arguments.resume) {
-        (Some(path), true) => match Finished::load(path, arguments.retry_failed) {
+        (Some(path), true) => match Finished::load_with_limit(path, arguments.retry_failed, config.max_line_bytes) {
             Ok(finished) => finished,
-            Err(error) => return Ok(fatal(&error)),
+            Err(error) => {
+                eprintln!("legit-hasher: {}", resume_refused(&error));
+                return Ok(ExitCode::from(2));
+            }
         },
         _ => Finished::default(),
     };
-    let summary = match &arguments.output {
+    let file = match &arguments.output {
         Some(path) => {
             let file = if arguments.resume {
                 OpenOptions::new().create(true).append(true).open(path)
             } else {
                 OpenOptions::new().create_new(true).write(true).open(path)
             };
-            let file = match file {
-                Ok(file) => file,
+            match file {
+                Ok(file) => Some(file),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    return Err(Usage(format!(
-                        "`{}` exists; pass `--resume` to continue it, or remove it",
-                        path.display()
-                    )));
+                    return Err(Usage(
+                        "the `--output` file exists; pass `--resume` to continue it, or remove it".to_owned(),
+                    ));
                 }
-                Err(error) => return Err(Usage(format!("couldn't open `{}`: {error}", path.display()))),
-            };
-            legit_hasher::run(reader, BufWriter::with_capacity(1 << 16, file), &config, &finished)
+                Err(error) => return Err(Usage(format!("couldn't open the `--output` file: {error}"))),
+            }
         }
-        None => legit_hasher::run(reader, BufWriter::new(io::stdout().lock()), &config, &finished),
+        None => None,
     };
-    Ok(summary.map_or_else(|error| fatal(&error), exit))
+    let kept_failed = finished.failed();
+    // The run goes on a thread of its own, so an early end, a failed output or a resumed result
+    // that doesn't answer its request, ends the program at once: the run stops, but its reader may
+    // be waiting on an input that stays open, such as a pipe whose writer neither writes nor
+    // closes it, and nothing can stop a read in progress. `run_notifying` says so only once the
+    // results it wrote are flushed, so no byte it took is left in a buffer when the program ends...
+    let (sender, ended) = mpsc::channel();
+    let stopping_sender = sender.clone();
+    let stopping = move |error: &legit_hasher::Error| {
+        let _ = stopping_sender.send(Ended::Output(error.to_string()));
+    };
+    let started = std::thread::Builder::new()
+        .name("legit-hasher-run".to_owned())
+        .spawn(move || {
+            let result = match file {
+                Some(file) => legit_hasher::run_notifying(
+                    reader,
+                    BufWriter::with_capacity(1 << 16, file),
+                    &config,
+                    &finished,
+                    &stopping,
+                ),
+                None => legit_hasher::run_notifying(
+                    reader,
+                    BufWriter::new(io::stdout().lock()),
+                    &config,
+                    &finished,
+                    &stopping,
+                ),
+            };
+            let _ = sender.send(Ended::Run(result));
+        });
+    if let Err(error) = started {
+        return Ok(fatal(&legit_hasher::Error::Internal(format!(
+            "couldn't start the run: {error}"
+        ))));
+    }
+    Ok(match ended.recv() {
+        Ok(Ended::Run(Ok(summary))) => exit(summary, kept_failed),
+        Ok(Ended::Run(Err(error))) => fatal(&error),
+        Ok(Ended::Output(message)) => {
+            eprintln!("legit-hasher: {message}");
+            ExitCode::from(2)
+        }
+        // The run's thread panicked outside any request, before it could say how it ended...
+        Err(_) => fatal(&legit_hasher::Error::Internal("the run's thread panicked".to_owned())),
+    })
 }
 
 fn distance(arguments: &Arguments) -> Result<ExitCode, Usage> {
     let reader = input(arguments)?;
+    let max_line_bytes = arguments.max_line_bytes.unwrap_or(DEFAULT_MAX_LINE_BYTES);
     let summary = match &arguments.output {
         Some(path) => match OpenOptions::new().create_new(true).write(true).open(path) {
-            Ok(file) => legit_hasher::distances(reader, BufWriter::new(file)),
+            Ok(file) => legit_hasher::distances_with_limit(reader, BufWriter::new(file), max_line_bytes),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(Usage(format!("`{}` exists; remove it", path.display())));
+                return Err(Usage("the `--output` file exists; remove it".to_owned()));
             }
-            Err(error) => return Err(Usage(format!("couldn't open `{}`: {error}", path.display()))),
+            Err(error) => return Err(Usage(format!("couldn't open the `--output` file: {error}"))),
         },
-        None => legit_hasher::distances(reader, BufWriter::new(io::stdout().lock())),
+        None => legit_hasher::distances_with_limit(reader, BufWriter::new(io::stdout().lock()), max_line_bytes),
     };
-    Ok(summary.map_or_else(|error| fatal(&error), exit))
+    Ok(summary.map_or_else(|error| fatal(&error), |summary| exit(summary, 0)))
 }
 
 fn info(arguments: &Arguments) -> Result<ExitCode, Usage> {

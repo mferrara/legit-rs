@@ -275,10 +275,12 @@ impl Stop {
     }
 }
 
-/// Reads the clock for a deadline after every [`EVERY`](Self::EVERY) units of work, a unit being
-/// a record compared or a posting read, and a key probed counting as [`KEY`](Self::KEY). A search
-/// notices its deadline within about a thousand records' work, however that work is split
-/// between queries, tiles and keys, and reads the clock no more than once a thousand records.
+/// Reads the clock for a deadline at the first work charged, and then after every
+/// [`EVERY`](Self::EVERY) units of work, a unit being a record compared or a posting read, and a key
+/// probed counting as [`KEY`](Self::KEY). A search whose deadline has passed before it starts does
+/// no work, however small, and one under way notices its deadline within about a thousand records'
+/// work, however that work is split between queries, tiles and keys, reading the clock no more than
+/// once a thousand records after the first.
 pub(crate) struct Clock<'a> {
     stop: &'a Stop,
     spent: usize,
@@ -290,8 +292,12 @@ impl<'a> Clock<'a> {
     /// What probing one key counts as: a hash lookup, worth many postings.
     pub(crate) const KEY: usize = 64;
 
+    /// A clock that reads the time at the first work charged to it.
     pub(crate) const fn new(stop: &'a Stop) -> Self {
-        Self { stop, spent: 0 }
+        Self {
+            stop,
+            spent: Self::EVERY,
+        }
     }
 
     /// Count `work` units, and say whether the deadline has passed if it is time to look.
@@ -299,7 +305,7 @@ impl<'a> Clock<'a> {
         if !self.stop.is_set() {
             return false;
         }
-        self.spent += work;
+        self.spent = self.spent.saturating_add(work);
         if self.spent < Self::EVERY {
             return false;
         }

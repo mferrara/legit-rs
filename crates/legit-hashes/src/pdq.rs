@@ -2,6 +2,7 @@
 
 use std::ops::{Add, AddAssign, Div, Mul, Sub, SubAssign};
 
+use crate::luma::check_buffer_on;
 use crate::strict_f32::StrictF32;
 use crate::{Algorithm, Hash, Luma, Rgba};
 
@@ -219,9 +220,50 @@ fn hash_rgba<F: Float>(image: Rgba<'_>) -> Pdq {
 /// assert_eq!(pdq.quality, 100);
 /// # Ok::<(), legit_hashes::Error>(())
 /// ```
+///
+/// # Panics
+///
+/// Only on a target whose pointers can't address the image's `f32` luma, four bytes a pixel: on a
+/// 32-bit target, an image of more than `isize::MAX / 4` pixels, 536,870,911. On a 64-bit target
+/// every image fits and this never panics. [`try_pdq_v1_luma`] returns
+/// [`Error::DimensionTooLarge`](crate::Error::DimensionTooLarge) for such an image instead.
 #[must_use]
 pub fn pdq_v1_luma(image: Luma<'_>) -> Pdq {
-    hash_levels::<Target>(image)
+    match try_pdq_v1_luma(image) {
+        Ok(pdq) => pdq,
+        Err(_) => panic!(
+            "a `{}x{}` image's `f32` luma can't be held in one buffer on this target",
+            image.width(),
+            image.height()
+        ),
+    }
+}
+
+/// [`pdq_v1_luma`], returning an error where it would panic.
+///
+/// ```
+/// use legit_hashes::{Luma, pdq_v1_luma, try_pdq_v1_luma};
+///
+/// let grey: Vec<u8> = (0..100 * 80).map(|i| (i * 31 % 256) as u8).collect();
+/// let image = Luma::new(100, 80, &grey)?;
+/// assert_eq!(try_pdq_v1_luma(image)?, pdq_v1_luma(image));
+/// # Ok::<(), legit_hashes::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns [`Error::DimensionTooLarge`](crate::Error::DimensionTooLarge) when the image's `f32`
+/// luma, four bytes a pixel, can't be held in one buffer on this target: only on a 32-bit target,
+/// for an image of more than `isize::MAX / 4` pixels, 536,870,911. On a 64-bit target every image
+/// fits.
+pub fn try_pdq_v1_luma(image: Luma<'_>) -> crate::Result<Pdq> {
+    try_pdq_v1_luma_on(image, usize::BITS)
+}
+
+/// [`try_pdq_v1_luma`] on a target whose pointers are `pointer_bits` wide.
+fn try_pdq_v1_luma_on(image: Luma<'_>, pointer_bits: u32) -> crate::Result<Pdq> {
+    check_buffer_on(image.width(), image.height(), 4, pointer_bits)?;
+    Ok(hash_levels::<Target>(image))
 }
 
 /// [`pdq_v1_luma`] in the arithmetic `F`.
@@ -719,5 +761,23 @@ mod tests {
         // A window of 1 leaves the values, and the stride skips between them...
         let stepped = filter(&[1.0, -1.0, 2.0, -1.0, 4.0, -1.0], 3, 2, 1);
         assert_eq!(stepped, [1.0, 0.0, 2.0, 0.0, 4.0, 0.0]);
+    }
+
+    #[test]
+    fn try_pdq_v1_luma_refuses_an_image_whose_f32_luma_the_target_cant_address() {
+        // A 16-bit target addresses 32,767 bytes: 8,190 pixels of `f32` fit, 8,192 don't...
+        let levels: Vec<u8> = (0..128 * 64).map(|i| (i * 37 % 256) as u8).collect();
+        let fits = Luma::new(90, 91, &levels[..90 * 91]).unwrap();
+        assert_eq!(try_pdq_v1_luma_on(fits, 16), Ok(pdq_v1_luma(fits)));
+        let over = Luma::new(128, 64, &levels).unwrap();
+        assert_eq!(
+            try_pdq_v1_luma_on(over, 16),
+            Err(crate::Error::DimensionTooLarge { width: 128, height: 64 })
+        );
+        // ...and on 32 and 64 bits both fit, with the infallible form's hash.
+        for pointer_bits in [32, 64] {
+            assert_eq!(try_pdq_v1_luma_on(over, pointer_bits), Ok(pdq_v1_luma(over)));
+        }
+        assert_eq!(try_pdq_v1_luma(over), Ok(pdq_v1_luma(over)));
     }
 }

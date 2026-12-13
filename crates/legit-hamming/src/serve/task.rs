@@ -41,10 +41,12 @@ impl Handler {
     }
 }
 
-/// The most bytes a change task's `result` takes: a conflict's error object with its 100 ids, or
-/// the result object. A change is refused, before anything is applied, when the room its echoes
-/// leave is less, so a change that stands is never reported as an error.
-pub const CHANGE_RESULT_BYTES: usize = 4 << 10;
+/// The room a change task's result needs beside the envelope: 5 KiB. The largest a change can get
+/// is a conflict, its error object in `result` and its fields beside it, 100 ids of 20 digits in
+/// each and the largest count, 4,392 bytes; the result object of an applied change is far less. A
+/// change is refused, before anything is applied, when the room its echoes leave is less, so a
+/// change that stands is never reported as an error.
+pub const CHANGE_RESULT_BYTES: usize = 5 << 10;
 
 /// Counts a task in flight on its lane's gauge while it lives, however its handling ends.
 struct InFlight<'a>(&'a std::sync::atomic::AtomicU64);
@@ -221,6 +223,25 @@ fn error_fields(error: &ServiceError, room: usize) -> Option<Vec<(&'static str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_largest_conflict_a_change_can_get_fits_its_allowance() {
+        // 100 ids of 20 digits, in `result` and again in `ids`, and the most a count can be...
+        let count = u32::MAX;
+        let mut error = ServiceError::new(
+            ErrorType::Conflict,
+            format!("{count} of the task's records give an id the index holds with another value; nothing was applied"),
+        );
+        error.ids = Some(vec![u64::MAX; crate::service::CONFLICT_IDS]);
+        error.count = Some(u64::from(count));
+        let bytes: usize = error_fields(&error, usize::MAX)
+            .expect("fields")
+            .iter()
+            .map(|(name, value)| value.len() + if *name == "result" { 0 } else { name.len() })
+            .sum();
+        assert_eq!(bytes, 4_392);
+        assert!(bytes <= CHANGE_RESULT_BYTES);
+    }
 
     #[test]
     fn every_error_type_carries_its_object_in_result_with_its_fields() {

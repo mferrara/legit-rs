@@ -418,7 +418,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "legit-hamming"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "legit-hamming",
  "legit-streams",
@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "legit-hasher"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "image",
  "legit-hasher",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "legit-hashes"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "image",
  "legit-hashes",
@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "legit-streams"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "redis",
  "serde_json",

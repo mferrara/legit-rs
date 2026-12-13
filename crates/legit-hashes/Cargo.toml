@@ -1,7 +1,7 @@
 [package]
 name = "legit-hashes"
 description = "Versioned similarity hashes of images and text, and MinHash set signatures, with index keys for finding near matches"
-version = "0.2.4"
+version = "0.2.5"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -47,6 +47,10 @@ siphasher.workspace = true
 # --features gif` runs the GIF tests. A path dependency without a version is dropped from the
 # published manifest.
 legit-hashes = { path = ".", features = ["image", "serde"] }
+# Formats the `image` crate decodes beyond this crate's own, as another dependency of an
+# application may turn them on, so the tests can show the crate refuses them: BMP always, and GIF
+# when this crate's `gif` feature is off.
+image = { workspace = true, features = ["bmp", "gif"] }
 # The SHA-256 of the pixels a GIF fixture decodes to.
 sha2.workspace = true
 serde_json.workspace = true

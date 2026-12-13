@@ -4,10 +4,24 @@
 # replaced in one step. Run as root, once a minute, by legit-hamming-accept.timer. Install as
 # /usr/local/sbin/legit-hamming-accept, mode 0755. See Deploying in the crate's README.
 #
+# Every step is on disk before the next depends on it, since a worker that takes changes shortens
+# its change log once it serves a snapshot: the snapshot's files and directory are synced, then
+# moved into the set; the snapshot's directory (whose time the acceptance sets) and the set and
+# staging directories (which the move changed) are synced; the
+# manifest's SHA-256 is written to CURRENT.sha256 and CURRENT is written, each through a .new file
+# synced and renamed into place; and the set directory is synced again. A sync is `sync FILE...`,
+# which fsyncs each file and directory named (GNU coreutils 8.24 and later; an older `sync` ignores
+# its arguments and syncs every filesystem, which is slower and as safe).
+#
+# Upgrading from legit-hamming 0.1.4: install this file over the old one. It writes CURRENT.sha256
+# beside each set's CURRENT from its next acceptance on, which a 0.1.5 worker checks the manifest
+# against and a 0.1.4 worker ignores; nothing else in a set changes.
+#
 # Settings: the file named by $LEGIT_HAMMING_ACCEPT_CONF, by default
 # /etc/legit-hamming/accept.conf (see accept.conf.example). It is read as shell.
 #
-# Needs bash, GNU coreutils and findutils, flock, and setpriv when VERIFY_USER is set.
+# Needs bash, GNU coreutils (sync, sha256sum) and findutils, flock, and setpriv when VERIFY_USER
+# is set.
 set -uo pipefail
 shopt -s dotglob nullglob   # a name starting with a dot is seen, and refused by the name rule
 export LC_ALL=C
@@ -63,7 +77,25 @@ flock -n 9 || exit 0   # another run is still working
 
 name_ok() {
   [[ "$1" =~ ^[A-Za-z0-9_:-][A-Za-z0-9._:-]{0,127}$ ]] &&
-    [ "$1" != CURRENT ] && [ "$1" != CURRENT.new ] && [[ "$1" != *.reason.json ]]
+    [ "$1" != CURRENT ] && [ "$1" != CURRENT.new ] && [ "$1" != CURRENT.sha256 ] &&
+    [ "$1" != CURRENT.sha256.new ] && [[ "$1" != *.reason.json ]]
+}
+# Make the files and directories named durable, each fsynced (see the top of this file).
+durable() { sync -- "$@"; }
+# Make every entry at the top of the directory $1, then $1 itself, durable, 256 names to a `sync`,
+# so a snapshot of tens of thousands of parts never passes the limit on a command's arguments. Any
+# batch that fails fails the whole.
+durable_tree() {
+  local paths=("$1"/* "$1") i
+  for (( i = 0; i < ${#paths[@]}; i += 256 )); do
+    durable "${paths[@]:i:256}" || return 1
+  done
+}
+# Write $3 to $1/$2.new, make it durable, and rename it over $1/$2; -T so a directory in the way is
+# refused, never entered.
+replace() {
+  rm -f -- "$1/$2.new" 2>/dev/null
+  printf '%s\n' "$3" > "$1/$2.new" && durable "$1/$2.new" && mv -f -T -- "$1/$2.new" "$1/$2"
 }
 json_str() { printf '%s' "$1" | tr -c '[:print:]' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 count() { local n; n="$(cat "$ROOT/status/$1" 2>/dev/null)"; [[ "$n" =~ ^[0-9]+$ ]] || n=0; echo "$n"; }
@@ -163,20 +195,50 @@ for SET in "${SET_NAMES[@]}"; do
     rm -f -- "$d/CURRENT"
 
     if out="$(verify "$d" 2>&1)"; then
+      # Its files (all at the top, all plain) and its directory on disk before it is in the set...
+      durable_tree "$d" || { reject "$SET" "$n" "$d" "its files could not be synced to disk"; continue; }
+      sum="$(cd -- "$d" && sha256sum -- MANIFEST.json)" && sum="${sum%% *}" && [[ "$sum" =~ ^[0-9a-f]{64}$ ]] ||
+        { reject "$SET" "$n" "$d" "its manifest could not be read"; continue; }
       mv -- "$d" "$OUT/$n" || { echo "FAILED to move $SET/$n into the set"; continue; }
+      # Its time is when it was accepted, which pruning orders by...
       touch -- "$OUT/$n"
-      # CURRENT last, replaced in one step; -T so a CURRENT that is a directory is refused, never
-      # entered. Only once both steps succeeded is it accepted, and only then is anything pruned.
-      rm -f -- "$OUT/CURRENT.new" 2>/dev/null
-      if printf '%s\n' "$n" > "$OUT/CURRENT.new" && mv -f -T -- "$OUT/CURRENT.new" "$OUT/CURRENT"; then
-        bump "$SET.accepted"
-        echo "accepted $SET/$n"
-        prune "$OUT" "$n" "$KEEP_ACCEPTED"
+      # ...that time, its name in the set and its name gone from staging on disk, before
+      # CURRENT.sha256 and then CURRENT name it, each replaced in one step, and the set synced once
+      # more. Only once all of that succeeded is it accepted, and only then is anything pruned.
+      step=sync
+      if durable "$OUT/$n" "$OUT" "$STAGE" && step=sum && replace "$OUT" CURRENT.sha256 "$sum  $n/MANIFEST.json" &&
+        step=current && replace "$OUT" CURRENT "$n"; then
+        if durable "$OUT"; then
+          bump "$SET.accepted"
+          echo "accepted $SET/$n"
+          prune "$OUT" "$n" "$KEEP_ACCEPTED"
+        else
+          # CURRENT names it, so it stays in the set; but the new CURRENT isn't known to be on disk,
+          # and a power loss may bring back the old one: the snapshot it named is kept too, nothing
+          # is pruned, and it isn't counted as accepted.
+          echo "FAILED to sync the set directory after CURRENT named $SET/$n: it is served, not counted as accepted, and nothing was pruned"
+        fi
       else
         # What CURRENT named is still served, and nothing is pruned. The snapshot leaves the set,
         # so the same name can be uploaded again.
-        if [ -f "$OUT/CURRENT.new" ] || [ -L "$OUT/CURRENT.new" ]; then rm -f -- "$OUT/CURRENT.new"; fi
-        reject "$SET" "$n" "$OUT/$n" "the set's CURRENT could not be replaced; what it named is still served"
+        for f in CURRENT.new CURRENT.sha256.new; do
+          if [ -f "$OUT/$f" ] || [ -L "$OUT/$f" ]; then rm -f -- "$OUT/$f"; fi
+        done
+        case "$step" in
+          sync) why="the set directory could not be synced to disk; what CURRENT named is still served" ;;
+          sum) why="the set's CURRENT.sha256 could not be replaced; what CURRENT named is still served" ;;
+          *) why="the set's CURRENT could not be replaced; what it named is still served" ;;
+        esac
+        # CURRENT.sha256 was replaced and CURRENT wasn't: it now holds this snapshot's sum. It is
+        # removed, not put back, and the removal made durable: the worker then loads what CURRENT
+        # names without the manifest check, as a set without the file is loaded, until the next
+        # acceptance writes both again. Putting the old line back would be one more write on a disk
+        # that just refused one, and a sum left naming this snapshot would refuse a later upload of
+        # the same name with another manifest, should anything name it in CURRENT by hand.
+        if [ "$step" = current ] && ! { rm -f -- "$OUT/CURRENT.sha256" && durable "$OUT"; }; then
+          echo "FAILED to remove $SET/CURRENT.sha256 after CURRENT could not name $SET/$n; nothing was pruned"
+        fi
+        reject "$SET" "$n" "$OUT/$n" "$why"
       fi
     else
       reject "$SET" "$n" "$d" "verify failed: $(printf '%s' "$out" | tail -c 400)"

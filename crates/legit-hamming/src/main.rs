@@ -91,8 +91,9 @@ Serve:
                             each heartbeat and at stop, whole each time (via PATH.tmp, then
                             renamed; mode 0644); numbers only, never a name, path or value.
                             Its directory must exist
-  --repeat-window S         seconds a change task is still recognised as a repeat once a
-                            snapshot covers it and its entries are dropped (default: 3600)
+  --repeat-window S         seconds a change task is still recognized as a repeat after the
+                            swap of a snapshot that covers it; it is forgotten at a later
+                            swap (default: 3600)
   With --state-dir, --jobs must be 1: changes apply one at a time, in the order taken.
   Log lines and heartbeats are JSON on standard error. SIGTERM or SIGINT stops it
   cleanly; a second one stops it at once.

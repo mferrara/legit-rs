@@ -324,7 +324,7 @@ fn source(name: &str, value: &Value) -> Result<Source, (RequestError, String)> {
 /// base64.
 pub(crate) fn inline_bytes(name: &str, text: &str) -> Result<Vec<u8>, (RequestError, String)> {
     let longest = legit_hashes::DECODE_MAX_INPUT;
-    if text.len() / 4 * 3 > longest {
+    if crate::base64::decoded_len(text) > longest {
         return Err((
             RequestError::TooLarge,
             format!("the {name} holds more than `{longest}` bytes, the most the decoder reads"),

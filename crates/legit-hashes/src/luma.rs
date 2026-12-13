@@ -1,4 +1,5 @@
-//! 8-bit luma images: the input of every image hash, the v1 luma formula and the v1 downscale.
+//! 8-bit luma images: the input of the v1 image hashes and of `pdq_v1_luma`, the v1 luma formula
+//! and the v1 downscale.
 
 use std::fmt;
 
@@ -74,8 +75,9 @@ impl<'a> Luma<'a> {
 
     /// Resize the image to `width` × `height` with the v1 filter, an exact area average.
     ///
-    /// Every image hash reduces its input with this filter and nothing else. It uses only integer
-    /// arithmetic, so its output is the same on every platform.
+    /// The three 64-bit image hashes, `average-v1`, `difference-v1` and `perceptual-v1`, reduce
+    /// their input with this filter and nothing else. It uses only integer arithmetic, so its output
+    /// is the same on every platform.
     ///
     /// Put the source and the target on one integer grid, where a source pixel is `width` units
     /// wide and `height` units high, and a target pixel is `source width` units wide and
@@ -237,6 +239,41 @@ fn check_dimensions(width: u32, height: u32) -> Result<()> {
     Ok(())
 }
 
+/// Check that a buffer of `bytes_per_pixel` bytes for each of the `width` × `height` pixels fits in
+/// memory on this target: at most `isize::MAX` bytes, as every Rust allocation must be.
+///
+/// A [`Luma`] or [`Rgba`](crate::Rgba) image always fits at its own bytes a pixel; a wider copy of
+/// it, such as RGBA or `f32` luma made from a luma image, may not on a 32-bit target. On a 64-bit
+/// target every image within [`MAX_DIMENSION`] fits at any width this crate makes.
+///
+/// # Errors
+///
+/// Returns [`Error::DimensionTooLarge`] when it doesn't fit.
+pub(crate) fn check_buffer(width: u32, height: u32, bytes_per_pixel: u64) -> Result<()> {
+    check_buffer_on(width, height, bytes_per_pixel, usize::BITS)
+}
+
+/// [`check_buffer`] on a target whose pointers are `pointer_bits` wide, so tests can run the
+/// checks of a 32-bit or 16-bit target on any target.
+pub(crate) fn check_buffer_on(width: u32, height: u32, bytes_per_pixel: u64, pointer_bits: u32) -> Result<()> {
+    if fits(u64::from(width) * u64::from(height), bytes_per_pixel, pointer_bits) {
+        Ok(())
+    } else {
+        Err(Error::DimensionTooLarge { width, height })
+    }
+}
+
+/// Whether `pixels` pixels of `bytes_per_pixel` bytes each fit in one allocation on a target whose
+/// pointers are `pointer_bits` wide (16, 32 or 64), where an allocation is at most `isize::MAX`
+/// bytes, `2^(pointer_bits - 1) - 1`.
+const fn fits(pixels: u64, bytes_per_pixel: u64, pointer_bits: u32) -> bool {
+    let most = (1_u64 << (pointer_bits - 1)) - 1;
+    match pixels.checked_mul(bytes_per_pixel) {
+        Some(bytes) => bytes <= most,
+        None => false,
+    }
+}
+
 /// Check the sides, and that `actual` bytes is `channels` bytes for each pixel.
 pub(crate) fn check_size(width: u32, height: u32, channels: usize, actual: usize) -> Result<()> {
     check_dimensions(width, height)?;
@@ -325,6 +362,46 @@ fn axis_weights(source: u32, target: u32) -> Vec<Vec<(usize, u64)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_buffer_fits_up_to_isize_max_bytes_at_each_pointer_width() {
+        // 32 bits: 2^31 - 1 bytes. A luma image of 2^29 pixels is 512 MiB, a valid view there, but
+        // its RGBA copy would be 2 GiB, one byte more than an allocation may be...
+        let half_gib = 1_u64 << 29;
+        assert!(fits(half_gib, 1, 32));
+        assert!(fits(half_gib, 3, 32));
+        assert!(!fits(half_gib, 4, 32));
+        assert!(fits(half_gib - 1, 4, 32));
+        assert!(fits((1 << 31) - 1, 1, 32));
+        assert!(!fits(1 << 31, 1, 32));
+        // An RGB view of the largest pixel count that fits at three bytes may not fit at four...
+        let rgb_most = ((1_u64 << 31) - 1) / 3;
+        assert!(fits(rgb_most, 3, 32));
+        assert!(!fits(rgb_most, 4, 32));
+        assert!(fits(((1 << 31) - 1) / 4, 4, 32));
+
+        // 64 bits: the largest image, 65,535 × 65,535, fits at any width this crate makes...
+        let largest = u64::from(MAX_DIMENSION) * u64::from(MAX_DIMENSION);
+        assert!(fits(largest, 8, 64));
+        assert!(fits(i64::MAX as u64, 1, 64));
+        assert!(!fits(i64::MAX as u64, 2, 64));
+        assert!(!fits(u64::MAX, 4, 64), "a product past u64 doesn't fit");
+
+        // 16 bits: 32,767 bytes...
+        assert!(fits(8_191, 4, 16));
+        assert!(!fits(8_192, 4, 16));
+    }
+
+    #[test]
+    fn on_this_target_check_buffer_uses_its_pointer_width() {
+        let side = MAX_DIMENSION;
+        let expected = fits(u64::from(side) * u64::from(side), 4, usize::BITS);
+        assert_eq!(check_buffer(side, side, 4).is_ok(), expected);
+        assert_eq!(check_buffer(1, 1, 4), Ok(()));
+        if usize::BITS == 64 {
+            assert_eq!(check_buffer(side, side, 8), Ok(()));
+        }
+    }
 
     #[test]
     fn the_weights_of_each_target_position_cover_one_source_length() {

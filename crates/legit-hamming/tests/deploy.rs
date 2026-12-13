@@ -262,6 +262,19 @@ mod accept {
         assert!(!snapshot.join("CURRENT").exists(), "its own CURRENT is gone");
         assert_eq!(root.current().as_deref(), Some(ID), "the set's CURRENT names it");
         assert!(!root.set().join("CURRENT.new").exists(), "no CURRENT.new is left");
+        // The manifest's SHA-256 beside CURRENT, as `sha256sum` prints it in the set directory...
+        let manifest = fs::read(snapshot.join("MANIFEST.json")).expect("the manifest");
+        assert_eq!(
+            fs::read_to_string(root.set().join("CURRENT.sha256")).expect("CURRENT.sha256"),
+            format!("{}  {ID}/MANIFEST.json\n", snapshot::sha256_hex(&manifest))
+        );
+        assert!(!root.set().join("CURRENT.sha256.new").exists());
+        let check = Command::new("sha256sum")
+            .args(["--check", "--status", "CURRENT.sha256"])
+            .current_dir(root.set())
+            .status()
+            .expect("sha256sum runs");
+        assert!(check.success(), "sha256sum checks it");
         assert_eq!(names(&root.inbox()), Vec::<String>::new(), "the inbox is empty");
         assert_eq!(names(&root.staging()), Vec::<String>::new(), "staging is empty");
         let status = root.status();
@@ -320,6 +333,118 @@ mod accept {
             matches.iter().any(|found| found["id"] == records.id(5).expect("ids")),
             "the stored value is found: {result}"
         );
+    }
+
+    #[test]
+    fn everything_is_synced_before_current_names_it_and_the_set_after() {
+        let root = Root::new();
+        root.upload("a", &narrow(21), Some("a"));
+        root.accept();
+        root.upload("b", &narrow(22), Some("b"));
+        // A `sync` first in PATH that notes what it was given and what CURRENT named then, and
+        // then runs the real one...
+        let real = Command::new("bash")
+            .args(["-c", "command -v sync"])
+            .output()
+            .expect("bash runs");
+        let real = String::from_utf8(real.stdout).expect("UTF-8").trim().to_owned();
+        assert!(real.starts_with('/'), "the real sync is found: {real}");
+        let bin = root.path().join("bin");
+        fs::create_dir(&bin).expect("a directory for the wrapper");
+        let notes = root.path().join("syncs");
+        fs::write(
+            bin.join("sync"),
+            format!(
+                "#!/bin/bash\nprintf '%s|%s\\n' \"$*\" \"$(cat '{current}' 2>/dev/null)\" >> '{notes}'\nexec '{real}' \"$@\"\n",
+                current = root.set().join("CURRENT").display(),
+                notes = notes.display(),
+            ),
+        )
+        .expect("the wrapper");
+        fs::set_permissions(bin.join("sync"), fs::Permissions::from_mode(0o755)).expect("executable");
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let stdout = succeeded(&root.command().env("PATH", path).output().expect("bash runs the script"));
+        assert!(stdout.contains(&format!("accepted {SET}/b")), "{stdout}");
+        let notes = fs::read_to_string(&notes).expect("syncs were run");
+        let got: Vec<(String, String)> = notes
+            .lines()
+            .map(|line| {
+                let (args, current) = line.rsplit_once('|').expect("a note");
+                (args.to_owned(), current.to_owned())
+            })
+            .collect();
+        let (staged, set, stage) = (root.staging().join("b"), root.set(), root.staging());
+        let note = |args: String, current: &str| (args, current.to_owned());
+        let expect = [
+            // The snapshot's files and directory, while CURRENT still names the one served...
+            note(
+                format!(
+                    "-- {0}/MANIFEST.json {0}/part-00000.bin {0}/part-00001.bin {0}/part-00002.bin {0}",
+                    staged.display()
+                ),
+                "a",
+            ),
+            // ...its directory again in the set, whose time the acceptance set, and the directories
+            // its move changed, then each new file before it is renamed...
+            note(
+                format!("-- {}/b {} {}", set.display(), set.display(), stage.display()),
+                "a",
+            ),
+            note(format!("-- {}/CURRENT.sha256.new", set.display()), "a"),
+            note(format!("-- {}/CURRENT.new", set.display()), "a"),
+            // ...and the set directory once CURRENT names it.
+            note(format!("-- {}", set.display()), "b"),
+        ];
+        assert_eq!(got, expect, "the syncs, in order, and what CURRENT named at each");
+        assert_eq!(root.current().as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_set_that_cannot_be_synced_once_current_names_it_keeps_both_and_counts_nothing() {
+        let root = Root::new();
+        root.upload("a", &narrow(23), Some("a"));
+        root.accept();
+        root.upload("b", &narrow(24), Some("b"));
+        root.settings("KEEP_ACCEPTED=1");
+        // A `sync` first in PATH that fails the set directory's last sync alone, once CURRENT
+        // names the new snapshot, and runs the real one for every other...
+        let real = Command::new("bash")
+            .args(["-c", "command -v sync"])
+            .output()
+            .expect("bash runs");
+        let real = String::from_utf8(real.stdout).expect("UTF-8").trim().to_owned();
+        let bin = root.path().join("bin");
+        fs::create_dir(&bin).expect("a directory for the wrapper");
+        fs::write(
+            bin.join("sync"),
+            format!(
+                "#!/bin/bash\nif [ \"$*\" = '-- {set}' ] && [ \"$(cat '{set}/CURRENT')\" = b ]; then exit 1; fi\nexec '{real}' \"$@\"\n",
+                set = root.set().display(),
+            ),
+        )
+        .expect("the wrapper");
+        fs::set_permissions(bin.join("sync"), fs::Permissions::from_mode(0o755)).expect("executable");
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let stdout = succeeded(&root.command().env("PATH", path).output().expect("bash runs the script"));
+        assert!(
+            stdout.contains(&format!("FAILED to sync the set directory after CURRENT named {SET}/b")),
+            "{stdout}"
+        );
+        assert!(!stdout.contains(&format!("accepted {SET}/b")), "{stdout}");
+        // CURRENT names it, so it stays; the one before it stays too, for a power loss that brings
+        // the old CURRENT back, and the run counts no acceptance...
+        assert_eq!(root.current().as_deref(), Some("b"));
+        assert_eq!(names(&root.set()), ["CURRENT", "CURRENT.sha256", "a", "b"]);
+        let status = root.status();
+        assert_eq!(
+            (&status["accepted"], &status["rejected"]),
+            (&Json::from(1), &Json::from(0))
+        );
+        // ...and the next acceptance that syncs prunes as usual.
+        root.upload("c", &narrow(25), Some("c"));
+        root.accept();
+        assert_eq!(names(&root.set()), ["CURRENT", "CURRENT.sha256", "c"]);
+        assert_eq!(root.status()["accepted"], 2);
     }
 
     #[test]
@@ -483,7 +608,13 @@ mod accept {
         let root = Root::new();
         root.upload(ID, &wide(12), Some(ID));
         root.accept();
-        for name in [".hidden", "CURRENT", "x.reason.json"] {
+        for name in [
+            ".hidden",
+            "CURRENT",
+            "CURRENT.sha256",
+            "CURRENT.sha256.new",
+            "x.reason.json",
+        ] {
             root.upload(name, &wide(13), Some(name));
         }
         root.settings("KEEP_REJECTED=5");
@@ -491,12 +622,12 @@ mod accept {
         assert_eq!(names(&root.inbox()), Vec::<String>::new());
         assert!(root.set().join("CURRENT").is_file(), "the set's CURRENT stays a file");
         assert_eq!(root.current().as_deref(), Some(ID));
-        assert_eq!(names(&root.set()), [ID, "CURRENT"]);
+        assert_eq!(names(&root.set()), [ID, "CURRENT", "CURRENT.sha256"]);
         let rejected: Vec<String> = names(&root.rejected())
             .into_iter()
             .filter(|name| !name.ends_with(".json"))
             .collect();
-        assert_eq!(rejected.len(), 3, "{rejected:?}");
+        assert_eq!(rejected.len(), 5, "{rejected:?}");
         for name in rejected {
             assert!(
                 name.starts_with("bad-name-"),
@@ -507,7 +638,7 @@ mod accept {
                 "the directory name is not a valid snapshot name"
             );
         }
-        assert_eq!(root.status()["rejected"], 3);
+        assert_eq!(root.status()["rejected"], 5);
     }
 
     #[test]
@@ -521,7 +652,7 @@ mod accept {
             );
             root.accept();
         }
-        assert_eq!(names(&root.set()), ["CURRENT", "s2", "s3"]);
+        assert_eq!(names(&root.set()), ["CURRENT", "CURRENT.sha256", "s2", "s3"]);
         assert_eq!(root.current().as_deref(), Some("s3"));
 
         for name in ["r1", "r2", "r3"] {
@@ -555,7 +686,7 @@ mod accept {
         assert_eq!(root.current().as_deref(), Some("c"));
         assert_eq!(
             names(&root.set()),
-            ["CURRENT", "b", "c"],
+            ["CURRENT", "CURRENT.sha256", "b", "c"],
             "A, accepted first, is the one removed"
         );
 
@@ -591,7 +722,7 @@ mod accept {
         assert_eq!(root.current().as_deref(), Some(ID));
         assert_eq!(
             names(&root.set()),
-            [ID, "CURRENT"],
+            [ID, "CURRENT", "CURRENT.sha256"],
             "the one served is kept, whatever the times"
         );
     }
@@ -626,13 +757,135 @@ mod accept {
             (&status["current"], &status["accepted"], &status["rejected"]),
             (&Json::from("a"), &Json::from(1), &Json::from(1))
         );
+        // CURRENT.sha256 had been replaced with the new snapshot's sum: it is removed, so the
+        // worker loads what CURRENT names unchecked, never against another manifest's sum.
+        assert_eq!(names(&root.set()), ["CURRENT", "CURRENT.new", "a"]);
 
         // Once the way is clear, the same name is accepted.
         fs::remove_dir(root.set().join("CURRENT.new")).expect("removed");
         root.upload("b", &narrow(8), Some("b"));
         root.accept();
         assert_eq!(root.current().as_deref(), Some("b"));
-        assert_eq!(names(&root.set()), ["CURRENT", "b"]);
+        assert_eq!(names(&root.set()), ["CURRENT", "CURRENT.sha256", "b"]);
+    }
+
+    /// The `PATH` that runs `script` as `tool` before any other, written in a directory of `root`'s.
+    fn path_with(root: &Root, tool: &str, script: &str) -> String {
+        let bin = root.path().join("bin");
+        fs::create_dir_all(&bin).expect("a directory for the wrapper");
+        fs::write(bin.join(tool), script).expect("the wrapper");
+        fs::set_permissions(bin.join(tool), fs::Permissions::from_mode(0o755)).expect("executable");
+        format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default())
+    }
+
+    /// Where `tool` is found in `PATH`.
+    fn real(tool: &str) -> String {
+        let found = Command::new("bash")
+            .args(["-c", &format!("command -v {tool}")])
+            .output()
+            .expect("bash runs");
+        let found = String::from_utf8(found.stdout).expect("UTF-8").trim().to_owned();
+        assert!(found.starts_with('/'), "the real {tool} is found: {found}");
+        found
+    }
+
+    /// A set serving `a2`, with `a` accepted before it, and `KEEP_ACCEPTED=1` from now on: an
+    /// acceptance would prune `a`.
+    fn two_accepted(seed: u64) -> Root {
+        let root = Root::new();
+        root.upload("a", &narrow(seed), Some("a"));
+        root.accept();
+        root.upload("a2", &narrow(seed + 1), Some("a2"));
+        root.accept();
+        root.settings("KEEP_ACCEPTED=1");
+        root
+    }
+
+    /// `b` was rejected for `reason`: `a2` is still served, with its own sum, and nothing was
+    /// pruned or counted as accepted.
+    fn rejected_and_nothing_else(root: &Root, stdout: &str, reason: &str) {
+        assert!(!stdout.contains(&format!("accepted {SET}/b")), "{stdout}");
+        assert_eq!(root.reason("b")["reason"], reason);
+        assert_eq!(root.current().as_deref(), Some("a2"), "CURRENT names what it named");
+        assert_eq!(
+            names(&root.set()),
+            ["CURRENT", "CURRENT.sha256", "a", "a2"],
+            "nothing pruned"
+        );
+        let sum = fs::read_to_string(root.set().join("CURRENT.sha256")).expect("CURRENT.sha256");
+        assert!(sum.ends_with("  a2/MANIFEST.json\n"), "{sum}");
+        assert_eq!(names(&root.staging()), Vec::<String>::new(), "staging is empty");
+        let status = root.status();
+        assert_eq!(
+            (&status["current"], &status["accepted"], &status["rejected"]),
+            (&Json::from("a2"), &Json::from(2), &Json::from(1))
+        );
+    }
+
+    #[test]
+    fn a_snapshot_whose_files_cannot_be_synced_is_rejected_and_nothing_pruned() {
+        let root = two_accepted(31);
+        // 300 parts, its manifest and its directory: 302 names, synced 256 at a time. The second
+        // batch, which ends with the directory itself, fails: any batch failing rejects it.
+        let records = narrow(33);
+        snapshot::write(&root.inbox().join("b"), &records, 1).expect("written");
+        fs::write(root.inbox().join("b").join("CURRENT"), "b\n").expect("its CURRENT");
+        let notes = root.path().join("syncs");
+        let staged = root.staging().join("b");
+        let path = path_with(
+            &root,
+            "sync",
+            &format!(
+                "#!/bin/bash\necho \"$#\" >> '{notes}'\nif [ \"${{@: -1}}\" = '{staged}' ]; then exit 1; fi\nexec '{real}' \"$@\"\n",
+                notes = notes.display(),
+                staged = staged.display(),
+                real = real("sync"),
+            ),
+        );
+        let stdout = succeeded(&root.command().env("PATH", path).output().expect("bash runs the script"));
+        rejected_and_nothing_else(&root, &stdout, "its files could not be synced to disk");
+        // Two batches, `--` and 256 names, then `--` and the other 46: never one command line of
+        // every part.
+        let counts = fs::read_to_string(&notes).expect("syncs were run");
+        assert_eq!(counts.lines().collect::<Vec<_>>(), ["257", "47"]);
+        assert_eq!(
+            names(&root.rejected().join("b")).len(),
+            301,
+            "the parts and the manifest"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_whose_manifest_cannot_be_summed_is_rejected_and_nothing_pruned() {
+        let root = two_accepted(35);
+        root.upload("b", &narrow(37), Some("b"));
+        let path = path_with(&root, "sha256sum", "#!/bin/bash\nexit 1\n");
+        let stdout = succeeded(&root.command().env("PATH", path).output().expect("bash runs the script"));
+        rejected_and_nothing_else(&root, &stdout, "its manifest could not be read");
+    }
+
+    #[test]
+    fn a_set_that_cannot_be_synced_after_the_move_rejects_the_snapshot_and_prunes_nothing() {
+        let root = two_accepted(39);
+        root.upload("b", &narrow(41), Some("b"));
+        let (set, stage) = (root.set(), root.staging());
+        let path = path_with(
+            &root,
+            "sync",
+            &format!(
+                "#!/bin/bash\nif [ \"$*\" = '-- {set}/b {set} {stage}' ]; then exit 1; fi\nexec '{real}' \"$@\"\n",
+                set = set.display(),
+                stage = stage.display(),
+                real = real("sync"),
+            ),
+        );
+        let stdout = succeeded(&root.command().env("PATH", path).output().expect("bash runs the script"));
+        rejected_and_nothing_else(
+            &root,
+            &stdout,
+            "the set directory could not be synced to disk; what CURRENT named is still served",
+        );
+        assert!(!root.set().join("b").exists(), "the snapshot left the set");
     }
 
     #[test]
@@ -719,7 +972,11 @@ mod accept {
             Some("served"),
             "the set's CURRENT is as it was"
         );
-        assert_eq!(names(&root.set()), ["CURRENT", "served"], "nothing was accepted");
+        assert_eq!(
+            names(&root.set()),
+            ["CURRENT", "CURRENT.sha256", "served"],
+            "nothing was accepted"
+        );
         assert_eq!(names(&root.staging()), Vec::<String>::new(), "staging is empty");
         assert_eq!(names(&root.inbox()), Vec::<String>::new(), "the link left the inbox");
         let status = root.status();

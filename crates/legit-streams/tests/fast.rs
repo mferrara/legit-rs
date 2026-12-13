@@ -73,8 +73,19 @@ fn a_request_over_the_limits_is_invalid_task_however_large_its_echoes() {
 }
 
 #[test]
+fn a_group_destroyed_under_a_running_fast_handler_runs_it_once_with_one_reply() {
+    run(fast::group_destroyed_under_a_running_fast_handler);
+}
+
+#[test]
 fn the_fast_scenario_list_names_every_scenario() {
-    assert_eq!(FAST.len(), 10);
+    support::assert_lists_every_scenario(
+        FAST,
+        include_str!("fast_scenarios.rs"),
+        "pub const FAST",
+        include_str!("fast.rs"),
+        "run(fast::",
+    );
 }
 
 /// The fixture file, checking that every case names the lines it came from.

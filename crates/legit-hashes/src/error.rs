@@ -8,7 +8,10 @@ use crate::{Algorithm, SignatureAlgorithm};
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What went wrong. Every failure in this crate, bad input included, is one of these; nothing
-/// panics.
+/// panics, except, on a 32-bit target only, [`RgbaBuf::from_luma`](crate::RgbaBuf::from_luma) and
+/// [`pdq_v1_luma`](crate::pdq_v1_luma) on an image too large to copy there, as each says;
+/// [`RgbaBuf::try_from_luma`](crate::RgbaBuf::try_from_luma) and
+/// [`try_pdq_v1_luma`](crate::try_pdq_v1_luma) return [`Error::DimensionTooLarge`] instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {

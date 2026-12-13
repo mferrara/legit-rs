@@ -347,7 +347,6 @@ impl ResultReader {
             if !claim.deleted.is_empty() {
                 self.streams.xack(&self.stream, &self.group, &claim.deleted)?;
             }
-            let empty = claim.claimed.is_empty();
             let counted = claim
                 .claimed
                 .into_iter()
@@ -363,8 +362,10 @@ impl ResultReader {
                 })
                 .collect();
             received.extend(self.receive(counted));
+            // A page that claimed nothing isn't the end: `XAUTOCLAIM` examines at most ten times
+            // `count` entries per call, and idle ones may lie past them. Only `0-0` ends the scan...
             cursor = claim.next;
-            if cursor == EntryId::ZERO || empty {
+            if cursor == EntryId::ZERO {
                 return Ok(received);
             }
         }

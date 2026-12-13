@@ -133,18 +133,25 @@ impl Entry {
         Self { id, fields }
     }
 
-    /// The value of the first field with this name.
+    /// The value of the field with this name; of the last one when the entry repeats the name,
+    /// as the contract asks of a reader that takes a repeated name rather than refusing the entry.
+    /// A producer never repeats one, and the envelopes of this crate refuse an entry that does
+    /// ([`Error::DuplicateField`](crate::Error::DuplicateField)).
     ///
     /// ```
     /// use legit_streams::{Entry, EntryId};
     ///
     /// let entry = Entry::new(EntryId::ZERO, vec![(b"v".to_vec(), b"1".to_vec())]);
     /// assert_eq!(entry.field("v"), Some(&b"1"[..]));
+    ///
+    /// let repeated = Entry::new(EntryId::ZERO, vec![(b"v".to_vec(), b"1".to_vec()), (b"v".to_vec(), b"2".to_vec())]);
+    /// assert_eq!(repeated.field("v"), Some(&b"2"[..]));
     /// ```
     #[must_use]
     pub fn field(&self, name: &str) -> Option<&[u8]> {
         self.fields
             .iter()
+            .rev()
             .find(|(key, _)| key == name.as_bytes())
             .map(|(_, value)| value.as_slice())
     }

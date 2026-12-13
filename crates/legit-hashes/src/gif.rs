@@ -3,9 +3,6 @@
 
 use crate::{DECODE_MAX_ALLOC, DECODE_MAX_DIMENSION, Error, Result};
 
-/// The two signatures a GIF file starts with. The `image` crate reads the format from them.
-pub(crate) const SIGNATURES: [&[u8]; 2] = [b"GIF87a", b"GIF89a"];
-
 /// An application extension's identifier for an ICC profile, which the decoder keeps a copy of.
 const ICC: &[u8] = b"ICCRGBG1012";
 

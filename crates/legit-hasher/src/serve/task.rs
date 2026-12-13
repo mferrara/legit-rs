@@ -1,8 +1,9 @@
 //! One task of the kind `hash`, read from its fields, run, and answered with the runner's result
 //! object.
 
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use legit_streams::{Context, Failure, INVALID_TASK, Reply, Task, UNSUPPORTED_MODEL};
 use serde_json::Value;
@@ -43,24 +44,74 @@ impl Handler {
     }
 }
 
+/// A bulk task's count in `in_flight`, raised when it's made and lowered when it's dropped, so a
+/// handler that panics lowers it too.
+struct InFlight<'a>(&'a AtomicU64);
+
+impl<'a> InFlight<'a> {
+    fn raise(counter: &'a AtomicU64) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self(counter)
+    }
+}
+
+impl Drop for InFlight<'_> {
+    /// Lowered only once the task's outcome is counted, in `done`, `released` or the fast lane's
+    /// counts, and with `Release`: a sample that reads `in_flight` first, with `Acquire`, and sees
+    /// it lowered sees that outcome too, so no sample finds a task in neither.
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
 impl legit_streams::Handler for Handler {
     fn handle(&self, task: &Task, context: &Context) -> Result<Reply, Failure> {
         let counters = &self.shared.counters;
-        // The start, before anything else; dropped by a panic, it sends the finish as a failure...
+        // The start, before anything else; dropped by a panic or a release, it sends the finish as
+        // a failure...
         #[cfg(unix)]
         let event = counters
             .socket
             .as_deref()
             .map(|socket| socket.begin(self.lane == Lane::Fast, super::socket::task_kind(task)));
-        if self.lane == Lane::Bulk {
-            counters.in_flight.fetch_add(1, Ordering::Relaxed);
-        }
-        let answer = self.answer(task, context);
+        let in_flight = (self.lane == Lane::Bulk).then(|| InFlight::raise(&counters.in_flight));
+        let (done, failed, times) = match self.lane {
+            Lane::Bulk => (&counters.done, &counters.failed, &counters.bulk_times),
+            Lane::Fast => (&counters.fast_done, &counters.fast_failed, &counters.fast_times),
+        };
+        let answer = match panic::catch_unwind(AssertUnwindSafe(|| self.answer(task, context))) {
+            Ok(answer) => answer,
+            // The worker answers a panic with an `internal` error: answered, and failed...
+            Err(panic) => {
+                let elapsed = context.elapsed();
+                times.record(elapsed);
+                done.fetch_add(1, Ordering::Relaxed);
+                failed.fetch_add(1, Ordering::Relaxed);
+                drop(in_flight);
+                if let Some(events) = &counters.events {
+                    events.record(self.lane == Lane::Fast, true, elapsed);
+                }
+                panic::resume_unwind(panic);
+            }
+        };
         // The time the result's `processing_ms` reports, to the nanosecond...
         let elapsed = context.elapsed();
-        if let Err(failure) = &answer
-            && !failure.is_abandon()
+        // On the bulk lane a task abandoned, at a stop or on a lost lease, is released unanswered,
+        // and so is the answer of one whose lease is found lost by the time its handler returns:
+        // the worker discards it. Neither is answered or failed. The lease is asked once, here.
+        // In `legit-streams` 0.1.5 asking makes the loss final for the run: once
+        // `is_lease_lost` has said `true`, the worker writes no result of this run even if the
+        // entry is delivered to it again meanwhile, which is what counting it released needs, as a
+        // task counted released has its result discarded. The fast lane answers an abandoned task
+        // with `internal`, so there it's answered and failed, below...
+        if self.lane == Lane::Bulk
+            && (matches!(&answer, Err(failure) if failure.is_abandon()) || context.is_lease_lost())
         {
+            counters.released.fetch_add(1, Ordering::Relaxed);
+            drop(in_flight);
+            return answer.map(|answer| answer.reply);
+        }
+        if let Err(failure) = &answer {
             // The entry id and the code only: never the task's text, which was refused...
             tracing::debug!(
                 entry = %context.entry_id(),
@@ -68,13 +119,6 @@ impl legit_streams::Handler for Handler {
                 "A task was answered with an error"
             );
         }
-        let (done, failed, times) = match self.lane {
-            Lane::Bulk => {
-                counters.in_flight.fetch_sub(1, Ordering::Relaxed);
-                (&counters.done, &counters.failed, &counters.bulk_times)
-            }
-            Lane::Fast => (&counters.fast_done, &counters.fast_failed, &counters.fast_times),
-        };
         // Every task counted as answered is timed, failures included...
         times.record(elapsed);
         let is_failure = matches!(&answer, Ok(Answer { failed: true, .. }) | Err(_));
@@ -82,6 +126,7 @@ impl legit_streams::Handler for Handler {
         if is_failure {
             failed.fetch_add(1, Ordering::Relaxed);
         }
+        drop(in_flight);
         // Four numbers, as the stats file counts the task, and only when the events file asks...
         if let Some(events) = &counters.events {
             events.record(self.lane == Lane::Fast, is_failure, elapsed);
@@ -215,6 +260,12 @@ impl Handler {
             }
         };
         if name == "image_url" {
+            // The unit tests' way to hold a handler here, after it began and before this check,
+            // until the worker is stopping; no build but theirs has it.
+            #[cfg(test)]
+            while task.get("stop_in_test").is_some() && !context.is_stopping() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             // A stopping worker releases a task whose fetch hasn't begun, rather than begin it...
             context.checkpoint()?;
         }
@@ -321,5 +372,52 @@ fn distance(id: Id, pair: (Option<&str>, Option<&str>)) -> Result<Answer, Failur
             reply: Reply::new().field("result", json),
             failed: false,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use legit_streams::{MemoryStreams, Producer, Streams, Task};
+
+    use crate::serve::{ServeConfig, Server};
+
+    /// A bulk task whose handler began before a stop and abandons at the check made before its
+    /// fetch is counted `released`, never `done` or `failed`, and gets no result.
+    #[test]
+    fn a_handler_that_abandons_at_a_stop_is_counted_released() {
+        let mut config = ServeConfig::new("abandon-at-stop", 1);
+        config.worker.concurrency = 1;
+        config.worker.read_block = Duration::from_millis(50);
+        config.fast = None;
+        let streams: Arc<dyn Streams> = Arc::new(MemoryStreams::new());
+        let server = Server::start(config, Arc::clone(&streams), None).expect("the server starts");
+        let task = Task::builder("app", "post", "1")
+            .field("image_url", "https://images.example.com/a.png")
+            .field("options", r#"{"format":1,"definitions":[{"id":"pdq-v1"}]}"#)
+            .field("stop_in_test", "1")
+            .build()
+            .expect("a valid task");
+        let id = Producer::new(Arc::clone(&streams), "hash_tasks")
+            .send(&task)
+            .expect("sent");
+        // The handler has begun, and waits for the stop before its check...
+        let started = Instant::now();
+        while server.stats().in_flight == 0 {
+            assert!(started.elapsed() < Duration::from_secs(20), "the handler didn't begin");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let meter = server.meter();
+        server.stop();
+        let reports = server.join().expect("the server stops");
+        assert_eq!(reports.bulk.released, [id]);
+        let stats = meter.stats();
+        assert_eq!(
+            (stats.in_flight, stats.done, stats.failed, stats.released),
+            (0, 0, 0, 1)
+        );
+        assert_eq!(streams.xlen("hash_results").expect("xlen"), 0, "no result is written");
     }
 }

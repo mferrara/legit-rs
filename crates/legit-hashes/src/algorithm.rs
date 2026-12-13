@@ -126,14 +126,17 @@ impl Algorithm {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotAnImageAlgorithm`] for an algorithm that hashes text.
+    /// Returns [`Error::NotAnImageAlgorithm`] for an algorithm that hashes text. On a 32-bit
+    /// target, returns [`Error::DimensionTooLarge`] for `pdq-v1` and `blockhash-v1` when the image
+    /// has more pixels than a buffer of four bytes a pixel can hold, which they need; on a 64-bit
+    /// target every image fits.
     pub fn hash_luma(self, image: Luma<'_>) -> Result<Hash> {
         match self {
             Self::AverageV1 => Ok(crate::average_v1(image)),
             Self::DifferenceV1 => Ok(crate::difference_v1(image)),
             Self::PerceptualV1 => Ok(crate::perceptual_v1(image)),
-            Self::PdqV1 => Ok(crate::pdq_v1_luma(image).hash),
-            Self::BlockhashV1 => Ok(crate::blockhash_v1(crate::RgbaBuf::from_luma(image).view())),
+            Self::PdqV1 => Ok(crate::try_pdq_v1_luma(image)?.hash),
+            Self::BlockhashV1 => Ok(crate::blockhash_v1(crate::RgbaBuf::try_from_luma(image)?.view())),
             Self::SimHashV1 => Err(Error::NotAnImageAlgorithm(self)),
         }
     }
@@ -168,7 +171,8 @@ impl Algorithm {
         }
     }
 
-    /// Decode a PNG or JPEG file and hash it with this algorithm.
+    /// Decode a PNG or JPEG file, or with the `gif` feature a GIF file, and hash it with this
+    /// algorithm.
     ///
     /// The v1 image hashes read the file with [`decode_luma_v1`](crate::decode_luma_v1) and hash
     /// it with [`hash_luma`](Self::hash_luma). `pdq-v1` and `blockhash-v1` read it with
@@ -179,7 +183,8 @@ impl Algorithm {
     /// # Errors
     ///
     /// Returns [`Error::NotAnImageAlgorithm`] for an algorithm that hashes text, and
-    /// [`Error::Decode`] when the bytes aren't a PNG or JPEG file that decodes within the limits.
+    /// [`Error::Decode`] when the bytes aren't a PNG or JPEG file (or a GIF file, with the `gif`
+    /// feature) that decodes within the limits.
     #[cfg(feature = "image")]
     pub fn hash_encoded(self, bytes: &[u8]) -> Result<Hash> {
         match self {

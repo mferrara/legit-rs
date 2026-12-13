@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use legit_streams::{Context, Error, Failure, Limits, MemoryStreams, Reply, Streams, Task, Worker, WorkerConfig};
+use legit_streams::{
+    Context, Entry, Error, Failure, Limits, MemoryStreams, Reply, Streams, Task, Worker, WorkerConfig,
+};
 
 use crate::scenarios::{self, GROUP, Harness, Renewals};
 use crate::support;
@@ -239,7 +241,13 @@ fn n_workers_never_run_one_entry_twice() {
 
 #[test]
 fn the_scenario_list_names_every_scenario() {
-    assert_eq!(scenarios::ALL.len(), 14);
+    support::assert_lists_every_scenario(
+        scenarios::ALL,
+        include_str!("scenarios.rs"),
+        "pub const ALL",
+        include_str!("worker.rs"),
+        "run(scenarios::",
+    );
 }
 
 #[test]
@@ -451,7 +459,7 @@ fn a_result_over_the_limits_becomes_result_too_large_and_keeps_the_echo() {
 }
 
 #[test]
-fn a_handlers_error_over_the_limits_keeps_its_code_and_drops_what_it_echoes() {
+fn a_handlers_error_over_the_limits_keeps_its_code_and_field_and_drops_the_echo_that_puts_it_over() {
     let (h, streams) = support::memory();
     // Within the worker's limits as a task, over them once its echo is in an error result...
     let task = Task::builder("app", "post", "9")
@@ -478,7 +486,127 @@ fn a_handlers_error_over_the_limits_keeps_its_code_and_drops_what_it_echoes() {
     assert_eq!(result.error_type(), Some("invalid_options"), "{result:?}");
     assert_eq!(result.error(), Some("refused"));
     assert_eq!(result.get("metadata"), None, "the echo that didn't fit is dropped");
-    assert_eq!(result.model_id(), Some("9"));
+    let field = "x".repeat(200);
+    assert_eq!(
+        result.get("result"),
+        Some(field.as_str()),
+        "the handler's own field fits, and stays"
+    );
+    // The echoes a result always carries are kept, and the whole is within the limits...
+    assert_eq!(
+        (result.model_type(), result.model_id(), result.task_name()),
+        (Some("post"), Some("9"), Some("default"))
+    );
+    assert!(entry_bytes(&streams.entries(&h.results_stream())[0]) <= 4_096);
+}
+
+/// The bytes of an entry's names and values, as `Limits::max_entry_bytes` counts them.
+fn entry_bytes(entry: &Entry) -> usize {
+    entry.fields.iter().map(|(name, value)| name.len() + value.len()).sum()
+}
+
+#[test]
+fn a_handlers_error_whose_message_alone_is_over_the_limits_is_cut_to_fit() {
+    let (h, streams) = support::memory();
+    // A task just under the worker's limits, whose echoes, with the error, go over them...
+    let limits = Limits {
+        max_entry_bytes: 4_096,
+        ..Limits::default()
+    };
+    let base = || Task::builder("app", "post", "9").task_id("app_long_error");
+    let fixed: usize = base()
+        .build()
+        .expect("task")
+        .fields()
+        .iter()
+        .map(|(k, v)| k.len() + v.len())
+        .sum();
+    let metadata = 4_096 - fixed - "metadata".len();
+    let task = base().field("metadata", "m".repeat(metadata)).build().expect("task");
+    assert_eq!(
+        task.fields().iter().map(|(k, v)| k.len() + v.len()).sum::<usize>(),
+        4_096
+    );
+    h.send(&task);
+    // ...and a message of two-byte characters, so a cut can't land inside one...
+    let config = WorkerConfig {
+        limits,
+        ..h.config("worker-1")
+    };
+    let running = h.spawn(config, |task: &Task, _: &Context| {
+        Err(Failure::new(
+            "decode_failed",
+            format!("é{}", "é".repeat(task.get("metadata").unwrap_or_default().len())),
+        ))
+    });
+    h.eventually("the result", || {
+        streams.xlen(&h.results_stream()).unwrap_or_default() == 1
+    });
+    h.stop(running);
+    let entry = &streams.entries(&h.results_stream())[0];
+    assert!(entry_bytes(entry) <= 4_096, "{} bytes", entry_bytes(entry));
+    let result = &h.results()[0];
+    assert_eq!(result.task_id(), "app_long_error");
+    assert_eq!(result.error_type(), Some("decode_failed"), "the code is kept whole");
+    let error = result.error().expect("an error message");
+    assert!(error.starts_with("éé") && error.ends_with("é [truncated]"), "{error}");
+    assert!(
+        entry_bytes(entry) > 4_096 - 2 - " [truncated]".len(),
+        "cut no shorter than it must be"
+    );
+    assert_eq!(result.get("metadata"), None);
+}
+
+#[test]
+fn a_refusal_whose_message_alone_is_over_the_limits_is_cut_to_fit() {
+    let (h, streams) = support::memory();
+    // A field name of 256 bytes that aren't UTF-8: the refusal names it, each byte as a
+    // three-byte replacement character...
+    let bad_name = vec![0xff_u8; 256];
+    let limits = Limits {
+        max_entry_bytes: 700,
+        ..Limits::default()
+    };
+    let mut fields: Vec<(Vec<u8>, Vec<u8>)> = Task::builder("app", "post", "9")
+        .task_id("app_bad_name")
+        .build()
+        .expect("task")
+        .into_fields()
+        .into_iter()
+        .map(|(name, value)| (name.into_bytes(), value.into_bytes()))
+        .collect();
+    fields.push((bad_name, b"x".to_vec()));
+    // ...and echoes that take the entry to just under the limit.
+    let used: usize = fields.iter().map(|(k, v)| k.len() + v.len()).sum();
+    fields.push((b"metadata".to_vec(), vec![b'm'; 700 - used - "metadata".len() - 1]));
+    let pairs: Vec<(&[u8], &[u8])> = fields.iter().map(|(k, v)| (k.as_slice(), v.as_slice())).collect();
+    h.send_raw(&pairs);
+    let config = WorkerConfig {
+        limits,
+        ..h.config("worker-1")
+    };
+    let running = h.spawn(config, |_: &Task, _: &Context| -> Result<Reply, Failure> {
+        panic!("a task that isn't valid never runs")
+    });
+    h.eventually("the result", || {
+        streams.xlen(&h.results_stream()).unwrap_or_default() == 1
+    });
+    h.stop(running);
+    let entry = &streams.entries(&h.results_stream())[0];
+    assert!(entry_bytes(entry) <= 700, "{} bytes", entry_bytes(entry));
+    let result = &h.results()[0];
+    assert_eq!(result.task_id(), "app_bad_name");
+    assert_eq!(result.error_type(), Some("invalid_task"));
+    let error = result.error().expect("an error message");
+    assert!(
+        error.starts_with("the envelope's `\u{fffd}") && error.ends_with(" [truncated]"),
+        "{error}"
+    );
+    assert_eq!(
+        result.model_type(),
+        Some("unknown"),
+        "every echo went before the message was cut"
+    );
 }
 
 #[test]
@@ -589,6 +717,11 @@ fn settings_that_cant_work_are_refused() {
         },
         WorkerConfig {
             flush_attempts: 0,
+            ..base()
+        },
+        // Each result would come back as a task that isn't valid, answered on the same stream...
+        WorkerConfig {
+            result_stream: "tasks".to_owned(),
             ..base()
         },
     ];
@@ -891,4 +1024,19 @@ fn a_handler_reads_the_time_its_result_reports_as_processing_ms() {
             "{reported} ms reported, {elapsed} ms read"
         );
     }
+}
+
+#[test]
+fn a_group_destroyed_under_a_running_handler_runs_it_once_with_one_result() {
+    run(scenarios::group_destroyed_under_a_running_handler);
+}
+
+#[test]
+fn a_lease_lost_before_the_handler_starts_never_starts_it() {
+    run(scenarios::lease_lost_before_the_handler_starts);
+}
+
+#[test]
+fn a_lease_whose_state_stays_unknown_is_retried_then_written_and_counted() {
+    run(scenarios::unknown_lease_is_retried_then_written);
 }

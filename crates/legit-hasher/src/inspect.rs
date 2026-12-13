@@ -414,8 +414,9 @@ fn exif_orientation(tiff: &[u8]) -> Option<u16> {
     let entries = usize::from(read16(directory)?);
     (0..entries).find_map(|index| {
         let entry = directory.checked_add(2 + 12 * index)?;
-        // Type 3 is SHORT, held in the first two bytes of the value field...
-        (read16(entry)? == 0x0112 && read16(entry + 2)? == 3).then(|| read16(entry + 8))?
+        // The tag is one SHORT (type 3, count 1), held in the first two bytes of the value field;
+        // an entry of another type or count isn't the orientation, whatever its tag...
+        (read16(entry)? == 0x0112 && read16(entry + 2)? == 3 && read32(entry + 4)? == 1).then(|| read16(entry + 8))?
     })
 }
 
@@ -525,6 +526,22 @@ mod tests {
         assert_eq!(exif_orientation(b"II*\0\xFF\xFF\xFF\xFF"), None);
         assert_eq!(exif_orientation(b"nonsense"), None);
         assert_eq!(exif_orientation(&exif(true, 6)[..12]), None);
+    }
+
+    #[test]
+    fn an_orientation_entry_of_another_type_or_count_is_no_orientation() {
+        // The type at bytes 12 and 13 of the TIFF, the count at 14 to 17...
+        for (little, at, value) in [
+            (true, 12, &4u16.to_le_bytes()[..]),
+            (false, 12, &4u16.to_be_bytes()[..]),
+            (true, 14, &2u32.to_le_bytes()[..]),
+            (false, 14, &0u32.to_be_bytes()[..]),
+            (true, 14, &u32::MAX.to_le_bytes()[..]),
+        ] {
+            let mut tiff = exif(little, 6);
+            tiff[at..at + value.len()].copy_from_slice(value);
+            assert_eq!(exif_orientation(&tiff), None, "{little} {at} {value:?}");
+        }
     }
 
     #[test]

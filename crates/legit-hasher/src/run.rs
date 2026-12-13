@@ -10,7 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::request::{Id, Request};
-use crate::resume::{Finished, key};
+use crate::resume::{Finished, Resumed, key};
 use crate::{Error, Outcome, RequestError, Settings};
 
 /// The longest request line read by default: 8 MiB, room for about 6 MiB of inline image.
@@ -84,8 +84,14 @@ struct Job {
 
 /// What a worker hands the writer for a job.
 enum Reply {
-    Write { json: String, failed: bool },
+    Write {
+        json: String,
+        failed: bool,
+    },
     Skip,
+    /// Stop the run: the output being resumed holds a result for this request's id that answers
+    /// something else.
+    Stop(Error),
 }
 
 /// The function that turns a request into its result; [`hash`](crate::hash) outside tests.
@@ -109,7 +115,36 @@ pub fn run(
     config: &RunConfig,
     finished: &Finished,
 ) -> Result<Summary, Error> {
-    run_with(input, output, config, finished, &crate::hash)
+    run_with(input, output, config, finished, &crate::hash, &|_| {})
+}
+
+/// Run a batch as [`run`] does, calling `stopping` with the error when the run ends early from its
+/// output side: `output` can't be written, or a resumed result answers other definitions than its
+/// request asks ([`Error::ResumeMismatch`]).
+///
+/// Every early end takes one path, in this order: the writer takes no more results and writes
+/// nothing more; `output` is flushed, so every result line written before the request that ended
+/// the run is on it (in request order unless [`RunConfig::ordered`] is off), as far as it takes
+/// them, and none after; only then is `stopping` called. A flush that fails after a mismatch is an
+/// output failure, which is the error then. A caller may end its program as soon as `stopping` is
+/// called: every byte written was handed to `output` and flushed, unless `output` refused it.
+///
+/// [`run`] returns only once its reader has stopped, and a reader in the middle of a read stops
+/// only when that read returns: on an input that stays open and sends nothing more, such as a pipe
+/// whose writer neither writes nor closes it, never. `stopping` is called before that wait, on the
+/// thread that called this function. The error is the one this function then returns.
+///
+/// # Errors
+///
+/// As [`run`], and [`Error::ResumeMismatch`] for a resumed result that doesn't answer its request.
+pub fn run_notifying(
+    input: impl BufRead + Send,
+    output: impl Write,
+    config: &RunConfig,
+    finished: &Finished,
+    stopping: &dyn Fn(&Error),
+) -> Result<Summary, Error> {
+    run_with(input, output, config, finished, &crate::hash, stopping)
 }
 
 pub(crate) fn run_with(
@@ -118,6 +153,7 @@ pub(crate) fn run_with(
     config: &RunConfig,
     finished: &Finished,
     processor: Processor<'_>,
+    stopping: &dyn Fn(&Error),
 ) -> Result<Summary, Error> {
     let jobs = config.jobs.max(1);
     let window = config.window();
@@ -151,12 +187,19 @@ pub(crate) fn run_with(
         }
         drop(result_sender);
         let written = write(&mut output, &results, config, &token_sender);
+        // Every early end takes this one path: the writer has stopped taking results and writes
+        // nothing more; what it wrote is flushed; only then is it said, before the wait for the
+        // reader below, which an open, silent input never ends...
+        drop(results);
+        let written = written.map_err(|error| flushed(&mut output, error));
+        if let Err(error) = &written {
+            stopping(error);
+        }
         // On a write failure, stop the reader: the flag stops it reading on, the dropped token
         // sender ends its wait for a token, and draining the job queue ends a send blocked on a
         // full queue once the workers are gone. After a clean finish the queue is already closed.
         cancelled.store(true, Ordering::Relaxed);
         drop(token_sender);
-        drop(results);
         while job_receiver
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -170,6 +213,17 @@ pub(crate) fn run_with(
         read?;
         Ok(summary)
     })
+}
+
+/// The error a run ends early with, once the results written before it are flushed to `output`.
+/// Every result line written so far is then on the output, as far as it takes them, and none
+/// after. A flush that fails is an output failure, the error then; after an output failure, which
+/// the flush only tries once more to get past, the first error stands.
+fn flushed(output: &mut impl Write, error: Error) -> Error {
+    match (output.flush(), error) {
+        (Err(flush), Error::ResumeMismatch { .. }) => Error::io("couldn't write the output", flush),
+        (_, error) => error,
+    }
 }
 
 /// Read lines into jobs, waiting for a token before each so no more than the window is in flight.
@@ -214,7 +268,7 @@ fn read(
 
 /// Read one line into `buffer`, without its newline, keeping at most `max` bytes. Returns the
 /// line's full length, or `None` at the end of the input.
-fn read_line(input: &mut impl BufRead, buffer: &mut Vec<u8>, max: usize) -> Result<Option<usize>, Error> {
+pub(crate) fn read_line(input: &mut impl BufRead, buffer: &mut Vec<u8>, max: usize) -> Result<Option<usize>, Error> {
     buffer.clear();
     let mut length = 0usize;
     let mut any = false;
@@ -230,12 +284,13 @@ fn read_line(input: &mut impl BufRead, buffer: &mut Vec<u8>, max: usize) -> Resu
             Some(end) => (&available[..end], true),
             None => (available, false),
         };
-        if length + part.len() <= max {
+        // Saturating, so a line longer than `usize` holds still counts as too long, never wraps.
+        if length.saturating_add(part.len()) <= max {
             buffer.extend_from_slice(part);
         } else {
             buffer.clear();
         }
-        length += part.len();
+        length = length.saturating_add(part.len());
         let consumed = part.len() + usize::from(done);
         input.consume(consumed);
         if done {
@@ -260,23 +315,31 @@ fn handle(job: &Job, config: &RunConfig, finished: &Finished, processor: Process
             Line::Text(text) => match Request::from_json(text) {
                 Ok(request) => {
                     parsed_id = Some(request.id.clone());
-                    if finished.contains(key(&request.id.to_string())) {
-                        return None;
+                    let id = request.id.to_string();
+                    match finished.resumed(key(&id), Some(&request.options.definitions), &id, job.number) {
+                        Resumed::Run => {}
+                        Resumed::Skip => return Err(Reply::Skip),
+                        Resumed::Mismatch(error) => return Err(Reply::Stop(error)),
                     }
                     processor(&request, config.settings)
                 }
                 Err(outcome) => *outcome,
             },
         };
-        let resume_key = match &outcome.id {
-            Some(id) => key(&id.to_string()),
-            None => key(&format!("line:{}", job.number)),
-        };
-        (!finished.contains(resume_key)).then_some(outcome)
+        // A request that couldn't be read, by its id or else its line...
+        let id = outcome
+            .id
+            .as_ref()
+            .map_or_else(|| format!("line:{}", job.number), ToString::to_string);
+        match finished.resumed(key(&id), None, &id, job.number) {
+            Resumed::Run => Ok(outcome),
+            Resumed::Skip => Err(Reply::Skip),
+            Resumed::Mismatch(error) => Err(Reply::Stop(error)),
+        }
     }));
     let outcome = match attempt {
-        Ok(Some(outcome)) => outcome,
-        Ok(None) => return Reply::Skip,
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(reply)) => return reply,
         Err(panic) => Outcome::error(
             parsed_id.or_else(|| id_of(&job.line)),
             RequestError::Internal,
@@ -321,6 +384,7 @@ fn write(
     let failed = |error| Error::io("couldn't write the output", error);
     let emit = |reply: Reply, output: &mut dyn Write, summary: &mut Summary| -> Result<(), Error> {
         match reply {
+            Reply::Stop(error) => return Err(error),
             Reply::Skip => summary.skipped += 1,
             Reply::Write { json, failed: failure } => {
                 output.write_all(json.as_bytes()).map_err(failed)?;
@@ -419,8 +483,15 @@ mod tests {
                 jobs,
                 ..RunConfig::new()
             };
-            let summary = run_with(LINES.as_bytes(), &mut output, &config, &Finished::default(), &panicking)
-                .expect("the run completes");
+            let summary = run_with(
+                LINES.as_bytes(),
+                &mut output,
+                &config,
+                &Finished::default(),
+                &panicking,
+                &|_| {},
+            )
+            .expect("the run completes");
             assert_eq!((summary.written, summary.failed), (3, 1));
             let lines: Vec<serde_json::Value> = String::from_utf8(output)
                 .expect("UTF-8")
@@ -467,7 +538,14 @@ mod tests {
                     ordered,
                     ..RunConfig::new()
                 };
-                let result = run_with(input.as_bytes(), Refusing, &config, &Finished::default(), &crate::hash);
+                let result = run_with(
+                    input.as_bytes(),
+                    Refusing,
+                    &config,
+                    &Finished::default(),
+                    &crate::hash,
+                    &|_| {},
+                );
                 let _ = done.send(result);
             });
             let result = finished
@@ -488,5 +566,71 @@ mod tests {
         assert_eq!(read_line(&mut input, &mut buffer, 5).expect("read"), Some(3));
         assert_eq!(buffer, b"end");
         assert_eq!(read_line(&mut input, &mut buffer, 5).expect("read"), None);
+    }
+
+    /// A writer that records what it was handed and what it flushed, as one log shared with the
+    /// test's `stopping`, so the order of the writes, the flush and the notification is seen.
+    struct Recording(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+
+    impl Write for Recording {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .borrow_mut()
+                .push(format!("write {}", String::from_utf8_lossy(bytes)));
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.borrow_mut().push("flush".to_owned());
+            Ok(())
+        }
+    }
+
+    /// The deterministic form of the command's test of a success written just before a resume
+    /// mismatch: `run_notifying` hands the success to the output, flushes it, and only then calls
+    /// `stopping`, and writes nothing after.
+    #[test]
+    fn a_success_before_a_resume_mismatch_is_flushed_before_stopping_is_called() {
+        let words = r#"{"format":1,"definitions":[{"id":"simhash-v1","tokens":"words"}]}"#;
+        let shingles = r#"{"format":1,"definitions":[{"id":"simhash-v1","shingle":3}]}"#;
+        let made = crate::Request::from_json(format!(r#"{{"id":"a","text":"one","options":{words}}}"#).as_bytes())
+            .expect("valid");
+        let directory = std::env::temp_dir().join(format!("legit-hasher-run-notifying-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let path = directory.join("results.jsonl");
+        std::fs::write(&path, crate::hash(&made, Settings::default()).to_json() + "\n").expect("written");
+        let finished = Finished::load(&path, false).expect("resumable");
+        let _ = std::fs::remove_dir_all(&directory);
+        let input = format!(
+            "{}\n{}\n",
+            format_args!(r#"{{"id":"b","text":"two","options":{words}}}"#),
+            format_args!(r#"{{"id":"a","text":"one","options":{shingles}}}"#),
+        );
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let notified = log.clone();
+        let stopping = move |error: &Error| {
+            assert!(matches!(error, Error::ResumeMismatch { .. }), "{error:?}");
+            notified.borrow_mut().push("stopping".to_owned());
+        };
+        let config = RunConfig {
+            jobs: 1,
+            ..RunConfig::new()
+        };
+        let result = run_notifying(input.as_bytes(), Recording(log.clone()), &config, &finished, &stopping);
+        assert!(matches!(result, Err(Error::ResumeMismatch { .. })), "{result:?}");
+        let log = log.borrow();
+        let at = |entry: &str| log.iter().position(|logged| logged == entry);
+        let written = log
+            .iter()
+            .position(|logged| logged.starts_with("write ") && logged.contains(r#""id":"b""#))
+            .expect("b's success is written");
+        let flush = log.iter().rposition(|logged| logged == "flush").expect("flushed");
+        let stopping = at("stopping").expect("notified");
+        assert!(written < flush && flush < stopping, "{log:?}");
+        assert_eq!(stopping, log.len() - 1, "nothing after the notification: {log:?}");
+        assert!(
+            !log.iter().any(|logged| logged.contains(r#""id":"a""#)),
+            "nothing of the mismatch is written: {log:?}"
+        );
     }
 }

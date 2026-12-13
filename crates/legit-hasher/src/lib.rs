@@ -42,7 +42,7 @@ mod run;
 pub mod serve;
 
 pub use definition::{Definition, DefinitionFailure, Input, MAX_SHINGLE, Plan, Tokens};
-pub use distance::{Comparison, DistanceError, compare, distances};
+pub use distance::{Comparison, DistanceError, compare, distances, distances_with_limit};
 pub use error::{Error, Result};
 pub use hasher::{MAX_METADATA_BYTES, Settings, hash};
 pub use info::{Cpu, DefinitionInfo, Info, Limits, MALLOC_VARIABLE, Malloc, PEAK_BYTES_PER_PIXEL, ServeInfo};
@@ -51,8 +51,8 @@ pub use outcome::{
     Status, Timings,
 };
 pub use request::{Entry, Id, MAX_DEFINITIONS, MAX_OPTIONS_BYTES, Options, Orientation, Request, Source};
-pub use resume::Finished;
-pub use run::{DEFAULT_MAX_LINE_BYTES, RunConfig, Summary, run};
+pub use resume::{Finished, RESULT_LINE_MARGIN};
+pub use run::{DEFAULT_MAX_LINE_BYTES, RunConfig, Summary, run, run_notifying};
 
 /// The version of the request and result formats: `1`. Every result line and `info` carry it,
 /// and a request's `options` must name it. A breaking change to either format raises it.

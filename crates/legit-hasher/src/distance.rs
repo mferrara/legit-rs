@@ -7,7 +7,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::request::Id;
-use crate::{Error, FORMAT, Status, Summary};
+use crate::run::read_line;
+use crate::{DEFAULT_MAX_LINE_BYTES, Error, FORMAT, Status, Summary};
 
 /// Why a pair wasn't compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -209,21 +210,45 @@ fn compare_stored(comparison: Comparison, a: &str, b: &str) -> Comparison {
     }
 }
 
+/// Compare every pair in `input`, writing one line each to `output`, in order, with lines held to
+/// [`DEFAULT_MAX_LINE_BYTES`]: [`distances_with_limit`] with that limit.
+///
+/// # Errors
+///
+/// As [`distances_with_limit`].
+pub fn distances(input: impl BufRead, output: impl Write) -> Result<Summary, Error> {
+    distances_with_limit(input, output, DEFAULT_MAX_LINE_BYTES)
+}
+
 /// Compare every pair in `input`, writing one line each to `output`, in order. Blank lines are
-/// skipped. Each line is flushed as it is written, so a caller that sends a pair and waits for its
-/// reply gets it while the input stays open.
+/// skipped. A line longer than `max_line_bytes`, its newline not counted, gives an
+/// `invalid_request` line and is never held in memory whole. Each line is flushed as it is
+/// written, so a caller that sends a pair and waits for its reply gets it while the input stays
+/// open.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Io`] when reading `input` or writing `output` fails.
-pub fn distances(input: impl BufRead, mut output: impl Write) -> Result<Summary, Error> {
+pub fn distances_with_limit(
+    mut input: impl BufRead,
+    mut output: impl Write,
+    max_line_bytes: usize,
+) -> Result<Summary, Error> {
     let mut summary = Summary::default();
-    for (index, line) in input.split(b'\n').enumerate() {
-        let line = line.map_err(|error| Error::io("couldn't read the input", error))?;
-        if line.iter().all(u8::is_ascii_whitespace) {
+    let mut line = Vec::new();
+    let mut number = 0u64;
+    while let Some(length) = read_line(&mut input, &mut line, max_line_bytes)? {
+        number += 1;
+        let comparison = if length > max_line_bytes {
+            Comparison::new(None, Some(number)).failed(
+                DistanceError::InvalidRequest,
+                format!("the line is `{length}` bytes; at most `{max_line_bytes}` are read, set by `--max-line-bytes`"),
+            )
+        } else if line.iter().all(u8::is_ascii_whitespace) {
             continue;
-        }
-        let comparison = compare(&line, index as u64 + 1);
+        } else {
+            compare(&line, number)
+        };
         summary.written += 1;
         summary.failed += u64::from(comparison.status == Status::Error);
         let json = serde_json::to_string(&comparison).map_err(|error| Error::Internal(error.to_string()))?;
