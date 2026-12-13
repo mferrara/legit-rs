@@ -34,6 +34,20 @@ pub(crate) fn decode(text: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// How many bytes `text` decodes to, read from its length and its padding alone: exactly what
+/// [`decode`] returns when the text is valid, so a limit can be held before decoding anything.
+pub(crate) fn decoded_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let padding = bytes.iter().rev().take(2).take_while(|&&byte| byte == b'=').count();
+    let unpadded = bytes.len() - padding;
+    unpadded / 4 * 3
+        + match unpadded % 4 {
+            2 => 1,
+            3 => 2,
+            _ => 0,
+        }
+}
+
 /// The 6-bit value of a base64 character.
 const fn value(byte: u8) -> Option<u8> {
     match byte {
@@ -48,7 +62,7 @@ const fn value(byte: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::decode;
+    use super::{decode, decoded_len};
 
     #[test]
     fn the_rfc_vectors_decode_padded_or_not() {
@@ -66,6 +80,48 @@ mod tests {
             assert_eq!(decode(encoded).as_deref(), Ok(plain.as_bytes()), "{encoded}");
         }
         assert_eq!(decode("//+/").as_deref(), Ok(&[0xFF, 0xFF, 0xBF][..]));
+    }
+
+    #[test]
+    fn the_decoded_length_is_exact_padded_or_not() {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for length in 0..64 {
+            // Every byte value somewhere, so no length is right by accident of the content...
+            let plain: Vec<u8> = (0..length).map(|at| (at * 37 + 11) as u8).collect();
+            let mut padded = String::new();
+            for chunk in plain.chunks(3) {
+                let mut three = [0u8; 3];
+                three[..chunk.len()].copy_from_slice(chunk);
+                let joined = u32::from(three[0]) << 16 | u32::from(three[1]) << 8 | u32::from(three[2]);
+                for (index, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+                    padded.push(if index <= chunk.len() {
+                        char::from(ALPHABET[(joined >> shift & 63) as usize])
+                    } else {
+                        '='
+                    });
+                }
+            }
+            let unpadded = padded.trim_end_matches('=');
+            for text in [padded.as_str(), unpadded] {
+                assert_eq!(decode(text).as_deref(), Ok(&plain[..]), "{text}");
+                assert_eq!(decoded_len(text), length, "{text}");
+            }
+        }
+        // At the decoder's limit, whose length isn't a multiple of 3: padded text of exactly the
+        // limit is within it, and one byte more is over...
+        let limit = legit_hashes::DECODE_MAX_INPUT;
+        let padded = |bytes: usize| bytes.div_ceil(3) * 4;
+        let unpadded = |bytes: usize| bytes / 3 * 4 + [0, 2, 3][bytes % 3];
+        for length in [padded(limit), unpadded(limit)] {
+            let text = "A".repeat(length);
+            let text = if length == padded(limit) && !limit.is_multiple_of(3) {
+                format!("{}{}", &text[..length - (3 - limit % 3)], "=".repeat(3 - limit % 3))
+            } else {
+                text
+            };
+            assert_eq!(decoded_len(&text), limit);
+        }
+        assert_eq!(decoded_len(&"A".repeat(unpadded(limit + 1))), limit + 1);
     }
 
     #[test]

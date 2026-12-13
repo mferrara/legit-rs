@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use legit_streams::{
-    Clock, Error, FastCaller, FastWorker, FastWorkerConfig, MemoryStreams, Producer, Reply, ResultReader, Streams,
-    Task, TaskResult, Worker, WorkerConfig,
+    Clock, EntryId, Error, FastCaller, FastWorker, FastWorkerConfig, MemoryStreams, Producer, Reply, ResultReader,
+    Streams, Task, TaskResult, Worker, WorkerConfig,
 };
 
 use crate::support::{self, START_MS};
@@ -155,13 +155,20 @@ fn the_reader_takes_back_results_a_crashed_reader_left_pending() {
         "not idle long enough"
     );
     clock.advance(Duration::from_secs(300));
+    // Batches of two, so the scan takes three pages to cover the four left...
     let taken = reader.reclaim(Duration::from_secs(300), 2).expect("reclaim");
     let ids: Vec<&str> = taken
         .iter()
-        .filter_map(|received| received.result.as_ref().ok())
-        .map(TaskResult::task_id)
+        .map(|received| received.result.as_ref().expect("a valid result").task_id())
         .collect();
     assert_eq!(ids, ["app_0", "app_1", "app_3", "app_4"]);
+    assert!(
+        crashed
+            .reclaim(Duration::from_secs(300), 10)
+            .expect("reclaim")
+            .is_empty(),
+        "they're the new reader's now, and not idle"
+    );
     let pending = streams.pending("results:app:text", "app");
     assert_eq!(pending.len(), 4, "the deleted entry's pending record is acknowledged");
     assert!(
@@ -173,6 +180,38 @@ fn the_reader_takes_back_results_a_crashed_reader_left_pending() {
         taken.iter().all(|received| received.deliveries == Some(2)),
         "each comes back with its delivery count: {taken:?}"
     );
+}
+
+#[test]
+fn a_reclaim_scans_on_past_a_page_that_claimed_nothing() {
+    let clock = Clock::manual(START_MS);
+    let streams = MemoryStreams::with_clock(clock.clone());
+    let crashed = ResultReader::new(streams.clone(), "results:app:text", "app", "app-old");
+    crashed.create_group().expect("group");
+    for n in 0..12 {
+        add_result(
+            &streams,
+            "results:app:text",
+            &TaskResult::success(format!("app_{n}")).build().expect("result"),
+        );
+    }
+    assert_eq!(crashed.read(20, None).expect("read").len(), 12);
+    clock.advance(Duration::from_secs(300));
+    // Another consumer took the first ten back just now, so they aren't idle...
+    let busy = streams
+        .xautoclaim("results:app:text", "app", "app-busy", Duration::ZERO, EntryId::ZERO, 10)
+        .expect("claim");
+    assert_eq!(busy.claimed.len(), 10);
+
+    // ...and a scan one at a time examines ten entries per call: its first page claims nothing,
+    // and the scan goes on to the two idle ones behind them.
+    let reader = ResultReader::new(streams, "results:app:text", "app", "app-new");
+    let taken = reader.reclaim(Duration::from_secs(300), 1).expect("reclaim");
+    let ids: Vec<&str> = taken
+        .iter()
+        .map(|received| received.result.as_ref().expect("a valid result").task_id())
+        .collect();
+    assert_eq!(ids, ["app_10", "app_11"]);
 }
 
 #[test]
@@ -202,7 +241,15 @@ fn a_reader_sees_each_results_delivery_count_to_bound_its_retries() {
 fn no_party_sends_to_a_task_stream_named_like_a_result_or_set_aside_stream() {
     let streams = MemoryStreams::new();
     let task = task(1);
-    for stream in ["results:app:hash", "results:x:y", "dead:hash_tasks", "dead:"] {
+    // A reply key among them: a fast worker answers on `results:…` keys only, so its task stream
+    // can never be where its replies go...
+    for stream in [
+        "results:app:hash",
+        "results:x:y",
+        "results:app:hash:rpc:app_1",
+        "dead:hash_tasks",
+        "dead:",
+    ] {
         assert!(
             matches!(
                 Producer::new(streams.clone(), stream).send(&task),

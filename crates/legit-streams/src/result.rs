@@ -24,6 +24,9 @@ const RESERVED: [&str; 10] = [
 /// The optional task fields the contract says a worker echoes into the result untouched.
 pub(crate) const ECHOED: [&str; 2] = ["embedder_key", "metadata"];
 
+/// The end of an error message a worker cut short so its result fits the limits.
+pub(crate) const TRUNCATED: &str = " [truncated]";
+
 /// Whether a task succeeded, the result's `status` field.
 ///
 /// ```
@@ -734,6 +737,32 @@ impl ResultBuilder {
         self
     }
 
+    /// The same result with its error message cut short, on a character boundary and ending in
+    /// [`TRUNCATED`], so that its fields add up to no more than `limits.max_entry_bytes`. A result
+    /// already within, or without an error, is returned as it is; when the marker itself doesn't
+    /// fit, the message is cut without it. Only the message is cut: when the other fields alone
+    /// are over the limit, the result stays over it.
+    pub(crate) fn fit_error(mut self, limits: &Limits) -> Self {
+        let total = self.clone().into_fields().iter().fold(0usize, |total, (name, value)| {
+            total.saturating_add(name.len()).saturating_add(value.len())
+        });
+        let over = total.saturating_sub(limits.max_entry_bytes);
+        if over == 0 || self.status != Status::Error {
+            return self;
+        }
+        let Some(message) = self.error.as_mut() else {
+            return self;
+        };
+        let room = message.len().saturating_sub(over);
+        if room >= TRUNCATED.len() {
+            message.truncate(message.floor_char_boundary(room - TRUNCATED.len()));
+            message.push_str(TRUNCATED);
+        } else {
+            message.truncate(message.floor_char_boundary(room));
+        }
+        self
+    }
+
     /// The bare error a worker sends when even the echoed fields would put the result over its
     /// limits: the task id when it's short, the four echoes a result always carries when they're
     /// short, the status, the error and who ran it.
@@ -783,5 +812,68 @@ impl fmt::Debug for ResultBuilder {
                 &self.extra.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
             )
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TRUNCATED, TaskResult};
+    use crate::fields::Limits;
+
+    /// The bytes of a result's names and values together.
+    fn bytes(fields: &[(String, String)]) -> usize {
+        fields.iter().map(|(name, value)| name.len() + value.len()).sum()
+    }
+
+    #[test]
+    fn a_message_with_less_room_than_the_marker_is_cut_without_it_and_the_entry_fits() {
+        let base = bytes(
+            &TaskResult::failure("app_1", "")
+                .error_type("decode_failed")
+                .worker_id("worker-1")
+                .into_fields(),
+        );
+        // `é` is two bytes, so an odd room cuts on the character boundary below it...
+        for (message, room, kept) in [
+            ("abcdefghijklmnopqrstuvwxyz", TRUNCATED.len() - 1, "abcdefghijk"),
+            ("abcdefghijklmnopqrstuvwxyz", 5, "abcde"),
+            ("éééééééééééééééééééé", 5, "éé"),
+            ("abcdefghijklmnopqrstuvwxyz", 1, "a"),
+            ("éééééééééééééééééééé", 1, ""),
+            ("abcdefghijklmnopqrstuvwxyz", 0, ""),
+        ] {
+            let limits = Limits {
+                max_entry_bytes: base + room,
+                ..Limits::default()
+            };
+            let fields = TaskResult::failure("app_1", message)
+                .error_type("decode_failed")
+                .worker_id("worker-1")
+                .fit_error(&limits)
+                .into_fields();
+            let error = fields
+                .iter()
+                .find(|(name, _)| name == "error")
+                .map(|(_, value)| value.as_str());
+            assert_eq!(error, Some(kept), "room {room}");
+            assert!(bytes(&fields) <= limits.max_entry_bytes, "room {room}");
+        }
+
+        // ...and with room for the marker, it ends the message.
+        let limits = Limits {
+            max_entry_bytes: base + TRUNCATED.len() + 3,
+            ..Limits::default()
+        };
+        let fields = TaskResult::failure("app_1", "abcdefghijklmnopqrstuvwxyz")
+            .error_type("decode_failed")
+            .worker_id("worker-1")
+            .fit_error(&limits)
+            .into_fields();
+        let error = fields
+            .iter()
+            .find(|(name, _)| name == "error")
+            .map(|(_, value)| value.clone());
+        assert_eq!(error, Some(format!("abc{TRUNCATED}")));
+        assert_eq!(bytes(&fields), limits.max_entry_bytes);
     }
 }

@@ -89,7 +89,7 @@ pub use image_hash::{average_v1, difference_v1};
 pub use luma::{Luma, LumaBuf, MAX_DIMENSION, luma_v1};
 pub use minhash::{MinHashV1, minhash_v1, minhash_v1_shingles};
 pub use minhash_legacy::{MinHashLegacyV1, minhash_legacy_v1, minhash_legacy_v1_shingles};
-pub use pdq::{Pdq, pdq_v1, pdq_v1_luma};
+pub use pdq::{Pdq, pdq_v1, pdq_v1_luma, try_pdq_v1_luma};
 pub use perceptual::perceptual_v1;
 pub use rgba::{Rgba, RgbaBuf};
 pub use signature::{Signature, SignatureAlgorithm};

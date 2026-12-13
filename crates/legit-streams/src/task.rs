@@ -198,8 +198,9 @@ pub fn is_valid_reply_to(stream: &str) -> bool {
 /// reads them. A task parsed from a stream and written back gives the same fields in the same
 /// order.
 ///
-/// `Debug` shows the identity fields and the names of the others, never their values: a payload
-/// can be large, or a credential such as a presigned URL.
+/// `Debug` shows the names of its fields, never their values, not even the task id: a payload
+/// can be large, or a credential such as a presigned URL, and `Debug` output can end up anywhere a
+/// caller formats it, while this crate's own logs, which do carry task ids, are the operator's.
 ///
 /// ```
 /// use legit_streams::Task;
@@ -212,6 +213,10 @@ pub fn is_valid_reply_to(stream: &str) -> bool {
 /// assert_eq!(task.get("text_data"), Some("Hello"));
 /// assert_eq!(task.task_name(), "default");
 /// assert_eq!(Task::from_fields(task.fields().to_vec())?, task);
+///
+/// let shown = format!("{task:?}");
+/// assert!(shown.contains("text_data") && !shown.contains("Hello"));
+/// assert!(!shown.contains("app_01J0000000000000000000000A") && !shown.contains("post"));
 /// # Ok::<(), legit_streams::Error>(())
 /// ```
 #[derive(Clone, PartialEq, Eq)]
@@ -492,9 +497,6 @@ impl Task {
 impl fmt::Debug for Task {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Task")
-            .field("task_id", &self.task_id())
-            .field("task_name", &self.task_name())
-            .field("source", &self.source())
             .field(
                 "fields",
                 &self.fields.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
@@ -508,11 +510,22 @@ fn is_reserved(name: &str) -> bool {
     REQUIRED.contains(&name) || name == "reply_to"
 }
 
+/// A `v` as [`Error::UnsupportedVersion`] carries it: as it is when it's a number of 1 to 9 ASCII
+/// digits, which can't hold a payload or a credential, and empty otherwise. The error is logged
+/// and written into an error result, and the crate's logs carry no field's value.
+fn version_number(value: &str) -> String {
+    if (1..=9).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit()) {
+        value.to_owned()
+    } else {
+        String::new()
+    }
+}
+
 fn validate(fields: &[(String, String)]) -> Result<()> {
     // Older producers send no `v`; an empty value is an absent one...
     match fields::get(fields, "v") {
         None | Some("" | VERSION) => {}
-        Some(other) => return Err(Error::UnsupportedVersion(other.chars().take(32).collect())),
+        Some(other) => return Err(Error::UnsupportedVersion(version_number(other))),
     }
     for name in REQUIRED {
         if name != "v" && fields::get(fields, name).is_none() {
@@ -784,8 +797,8 @@ impl TaskBuilder {
 impl fmt::Debug for TaskBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TaskBuilder")
-            .field("source", &self.source)
-            .field("task_id", &self.task_id)
+            .field("task_id_set", &self.task_id.is_some())
+            .field("reply_to_set", &self.reply_to.is_some())
             .field(
                 "extra",
                 &self.extra.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),

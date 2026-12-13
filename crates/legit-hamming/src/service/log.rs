@@ -52,9 +52,14 @@
 //! - if any belongs to another task, or is a header, the damage is in the middle of the log, not
 //!   at its end: the index is refused rather than guessing which changes stood.
 //!
-//! A record that is whole but breaks a rule above is no unfinished write: it refuses the index. A
-//! damaged last task can't be told from one that never finished, and is cut the same way: the log
-//! trusts that what `fdatasync` made durable reads back.
+//! A record that is whole (its frame and checksum right) but breaks a rule above, or holds what the
+//! format forbids (an operation, an outcome or a kind it hasn't, or a payload of another length),
+//! is no unfinished write, the log's last record included: it refuses the index, and the error
+//! names its byte. A damaged last task (a frame or checksum wrong, or the file ending inside a
+//! record) can't be told from one that never finished, and is cut the same way: the log trusts
+//! that what `fdatasync` made durable reads back. Bytes inside an unfinished task are never read
+//! as records of their own: a record the format forbids that its entries' ids and values happen to
+//! hold, or that follows its torn point, is cut with the rest of it.
 //!
 //! Opening a log to write it always makes it durable before anything in it is used: the file is
 //! cut if it must be, then synced, and its directory synced, so a task a process wrote before it
@@ -497,9 +502,39 @@ impl Fields<'_> {
     }
 }
 
-/// The record at `at` in `bytes`, decoded at `width` bits (or any width for a header), and where
-/// the next one begins; `None` unless it is whole, framed, checksummed and well-formed.
-fn read_record(bytes: &[u8], at: usize, width: u32) -> Option<(Record, usize)> {
+/// What the bytes at an offset of a log hold.
+enum Found {
+    /// A whole record, framed, checksummed and well-formed, and where the next one begins.
+    Whole(Record, usize),
+    /// No whole record: no magic, a length out of range, too few bytes, or a checksum that doesn't
+    /// match. What an unfinished or torn write leaves.
+    Torn,
+    /// A whole record, its checksum good, holding what the format forbids: no write leaves one, so
+    /// it is never cut as one. Says what kind of record it is.
+    Forbidden(&'static str),
+}
+
+/// What the record at `at` in `bytes` is, decoded at `width` bits (or any width for a header).
+fn read_record(bytes: &[u8], at: usize, width: u32) -> Found {
+    let Some(body) = framed(bytes, at) else {
+        return Found::Torn;
+    };
+    let kind = body[4];
+    match decode(kind, &body[5..], width) {
+        // The magic, then `length` and `kind` and `payload` (the body), then the checksum...
+        Some(record) => Found::Whole(record, at + 4 + body.len() + 4),
+        None => Found::Forbidden(match kind {
+            b'H' => "a header record",
+            b'E' => "an entry record",
+            b'T' => "a task record",
+            _ => "a record of no kind the format has",
+        }),
+    }
+}
+
+/// The `length`, `kind` and `payload` of the record at `at`, when it is whole and its checksum
+/// matches.
+fn framed(bytes: &[u8], at: usize) -> Option<&[u8]> {
     let rest = bytes.get(at..)?;
     if rest.get(..4)? != MAGIC {
         return None;
@@ -510,11 +545,13 @@ fn read_record(bytes: &[u8], at: usize, width: u32) -> Option<(Record, usize)> {
     }
     let body = rest.get(4..8 + length)?;
     let stored = u32::from_le_bytes(rest.get(8 + length..12 + length)?.try_into().ok()?);
-    if crc32c(body) != stored {
-        return None;
-    }
-    let kind = body[4];
-    let mut fields = Fields(&body[5..]);
+    (crc32c(body) == stored).then_some(body)
+}
+
+/// The record of `kind` whose payload is `payload`, at `width` bits; `None` unless it is
+/// well-formed, every byte of it read.
+fn decode(kind: u8, payload: &[u8], width: u32) -> Option<Record> {
+    let mut fields = Fields(payload);
     let record = match kind {
         b'H' => {
             let version = fields.u32()?;
@@ -586,7 +623,7 @@ fn read_record(bytes: &[u8], at: usize, width: u32) -> Option<(Record, usize)> {
         }
         _ => return None,
     };
-    fields.done().then_some((record, at + 12 + length))
+    fields.done().then_some(record)
 }
 
 /// Why a whole task record doesn't keep the log's rules, given the entries before it, the
@@ -635,7 +672,7 @@ fn task_fault(record: &TaskRecord, pending: &[Entry], base: u64, entries_before:
 /// Read a log's bytes: every whole task, and either what was cut from its end, or why it is
 /// refused. `index` is the name the log must carry.
 pub(crate) fn parse(bytes: &[u8], index: &str) -> Result<Parsed, LogError> {
-    let Some((Record::Header(header), mut at)) = read_record(bytes, 0, 64) else {
+    let Found::Whole(Record::Header(header), mut at) = read_record(bytes, 0, 64) else {
         return Err(LogError::new(
             "no_header",
             "the log doesn't begin with a whole, valid header",
@@ -660,8 +697,8 @@ pub(crate) fn parse(bytes: &[u8], index: &str) -> Result<Parsed, LogError> {
             .checked_add(1)
             .ok_or_else(|| invalid(at, "too many tasks"))?;
         match read_record(bytes, at, width) {
-            Some((Record::Header(_), _)) => return Err(invalid(at, "a second header")),
-            Some((Record::Entry { task, entry }, next)) => {
+            Found::Whole(Record::Header(_), _) => return Err(invalid(at, "a second header")),
+            Found::Whole(Record::Entry { task, entry }, next) => {
                 if task != number {
                     return Err(invalid(at, "an entry names another task than the one it belongs to"));
                 }
@@ -675,7 +712,7 @@ pub(crate) fn parse(bytes: &[u8], index: &str) -> Result<Parsed, LogError> {
                 pending.push(entry);
                 at = next;
             }
-            Some((Record::Task { number: task, record }, next)) => {
+            Found::Whole(Record::Task { number: task, record }, next) => {
                 if task != number {
                     return Err(invalid(at, "a task's number doesn't follow the one before it"));
                 }
@@ -694,20 +731,33 @@ pub(crate) fn parse(bytes: &[u8], index: &str) -> Result<Parsed, LogError> {
                 parsed.end = next as u64;
                 at = next;
             }
-            None if at == bytes.len() && pending.is_empty() => return Ok(parsed),
-            None => break,
+            // Whole, so no unfinished write: the last record of the log is refused like any other...
+            Found::Forbidden(what) => return Err(forbidden(at, what)),
+            Found::Torn if at == bytes.len() && pending.is_empty() => return Ok(parsed),
+            Found::Torn => break,
         }
     }
-    // From the end of the last whole task on: one unfinished task, or damage in the middle...
+    // From the end of the last whole task on: one unfinished task, or damage in the middle. Every
+    // position holding the magic is looked at, most of them no record's start: inside the payload
+    // of an entry of the unfinished task, whose ids and values are the application's data, or
+    // after the torn point, where no boundary is known. A record the format forbids found there is
+    // no evidence of anything, and reads as torn: a caller who chose a value holding one (13 bytes
+    // at the least, the magic, a length of 1, a kind the format hasn't and its checksum, within
+    // one 256-bit value, or one 64-bit id and value) would otherwise have a crash mid-write refuse
+    // the index. One at a true boundary before the first record that isn't whole never gets here:
+    // the walk above reached each of those boundaries and refused it there. After that record no
+    // boundary is known, and what follows can only be the rest of the one unfinished write, whose
+    // records no writer makes forbidden...
     let end = parsed.end as usize;
     let next_task = parsed.tasks.len() as u64 + 1;
     let tail = &bytes[end..];
     let mut whole_entries = 0;
     for (offset, _) in tail.windows(4).enumerate().filter(|(_, window)| *window == MAGIC) {
         match read_record(bytes, end + offset, width) {
-            Some((Record::Entry { task, .. }, _)) if task == next_task => whole_entries += 1,
-            Some((Record::Task { number, .. }, _)) if number == next_task => {}
-            Some(_) => {
+            Found::Whole(Record::Entry { task, .. }, _) if task == next_task => whole_entries += 1,
+            Found::Whole(Record::Task { number, .. }, _) if number == next_task => {}
+            Found::Forbidden(_) | Found::Torn => {}
+            Found::Whole(..) => {
                 return Err(LogError::new(
                     "damaged",
                     format!(
@@ -716,11 +766,22 @@ pub(crate) fn parse(bytes: &[u8], index: &str) -> Result<Parsed, LogError> {
                     ),
                 ));
             }
-            None => {}
         }
     }
     parsed.cut = Some(((bytes.len() - end) as u64, whole_entries));
     Ok(parsed)
+}
+
+/// The `invalid` refusal of a whole record at `at`, `what` kind it is, whose checksum matches and
+/// whose contents the format forbids.
+fn forbidden(at: usize, what: &str) -> LogError {
+    LogError::new(
+        "invalid",
+        format!(
+            "the log is invalid at byte {at}: {what} there is whole, its checksum matches, and it holds what the \
+             format forbids; no unfinished write leaves one"
+        ),
+    )
 }
 
 /// What reading a log found.
@@ -875,6 +936,9 @@ pub(crate) trait Disk: fmt::Debug + Send {
     /// Write `bytes` as the whole log: to a new file created for it, made durable, renamed over
     /// the log, the directory made durable, then opened to append.
     fn replace(&mut self, bytes: &[u8]) -> io::Result<()>;
+    /// Make the file or directory at `path`, outside the state directory, durable (`fsync`): a
+    /// snapshot's files and the set directory, before the log is shortened on its strength.
+    fn sync_path(&mut self, path: &Path) -> io::Result<()>;
 }
 
 /// The file system's [`Disk`]: the files of the directory `dir`.
@@ -1109,6 +1173,11 @@ impl Disk for FsDisk {
         self.log = Some(self.open_append()?);
         Ok(())
     }
+
+    fn sync_path(&mut self, path: &Path) -> io::Result<()> {
+        // Opened to read, which Linux syncs as it does a file opened to write; a directory too...
+        File::open(path)?.sync_all()
+    }
 }
 
 /// Why a task couldn't be appended.
@@ -1315,6 +1384,11 @@ impl LogFile {
         Ok(())
     }
 
+    /// Make `path`, a file or directory outside the state directory, durable, on this log's disk.
+    pub(crate) fn sync_path(&mut self, path: &Path) -> io::Result<()> {
+        self.disk.sync_path(path)
+    }
+
     /// Read the log again, as a live writer does at a swap, through the file it appends to, and
     /// check it is what this writer made durable: the same header, no cut, the same end, and a
     /// last `seq` not below its own. A log missing when this writer has written one, replaced
@@ -1380,12 +1454,17 @@ impl LogFile {
     }
 
     /// Shorten the log once a snapshot covers every change to `covers`: drop the entries of every
-    /// task that is covered, keep the task's record without its entries while it was applied
-    /// within `keep_since` (Unix milliseconds) so a repeat of it is still recognised, and keep
-    /// every later task whole. `parsed` is the log as it is now.
+    /// task that is covered, keep the task's record without its entries, so a repeat of it is
+    /// still recognized, unless `forget` says its repeat window has passed, and keep every later
+    /// task whole. `parsed` is the log as it is now.
     ///
     /// Returns the log as it now is.
-    pub(crate) fn shorten(&mut self, parsed: &Parsed, covers: u64, keep_since: u64) -> io::Result<Parsed> {
+    pub(crate) fn shorten(
+        &mut self,
+        parsed: &Parsed,
+        covers: u64,
+        forget: &dyn Fn(&TaskRecord) -> bool,
+    ) -> io::Result<Parsed> {
         let Some(header) = &parsed.header else {
             return Ok(parsed.clone());
         };
@@ -1404,7 +1483,7 @@ impl LogFile {
         for (record, range) in &parsed.tasks {
             let covered = record.last_seq().is_none_or(|last| last <= covers);
             let record = if covered {
-                if record.applied_at < keep_since {
+                if forget(record) {
                     continue;
                 }
                 TaskRecord {
@@ -1436,13 +1515,34 @@ impl LogFile {
     }
 }
 
-/// The remembered outcome of every change task in a log, by `task_id`.
-pub(crate) fn remembered(parsed: &Parsed) -> HashMap<String, TaskRecord> {
-    parsed
-        .tasks
-        .iter()
-        .map(|(record, _)| (record.task_id.clone(), record.clone()))
-        .collect()
+/// Make `tasks` the remembered outcome of every change task in `parsed`, by `task_id`: a task it
+/// holds already is updated in place, its `task_id` not copied again, as a swap's read of the log
+/// holds the tasks remembered already; one no longer in the log is dropped, and a new one added.
+pub(crate) fn remember(tasks: &mut HashMap<String, TaskRecord>, parsed: &Parsed) {
+    let held: HashSet<&str> = parsed.tasks.iter().map(|(record, _)| record.task_id.as_str()).collect();
+    tasks.retain(|task_id, _| held.contains(task_id.as_str()));
+    for (record, _) in &parsed.tasks {
+        match tasks.get_mut(&record.task_id) {
+            Some(kept) => {
+                let TaskRecord {
+                    task_id: _,
+                    name,
+                    outcome,
+                    applied_at,
+                    first_seq,
+                    entries,
+                } = record;
+                kept.name = *name;
+                kept.outcome.clone_from(outcome);
+                kept.applied_at = *applied_at;
+                kept.first_seq = *first_seq;
+                kept.entries = *entries;
+            }
+            None => {
+                tasks.insert(record.task_id.clone(), record.clone());
+            }
+        }
+    }
 }
 
 /// A [`Disk`] in memory for tests: what a read sees (`visible`) kept apart from what a machine
@@ -1467,8 +1567,12 @@ pub(crate) mod double {
         pub(crate) fail_sync_data: bool,
         /// Every truncation fails.
         pub(crate) fail_truncate: bool,
+        /// Every sync of a path outside the state directory fails.
+        pub(crate) fail_sync_path: bool,
         /// The operations, in order.
         pub(crate) calls: Vec<&'static str>,
+        /// The paths outside the state directory synced, in order.
+        pub(crate) synced: Vec<std::path::PathBuf>,
     }
 
     /// The double: a handle on the shared state.
@@ -1585,6 +1689,16 @@ pub(crate) mod double {
             state.durable = Some(bytes.to_vec());
             Ok(())
         }
+
+        fn sync_path(&mut self, path: &std::path::Path) -> io::Result<()> {
+            let mut state = self.state();
+            state.calls.push("sync_path");
+            if state.fail_sync_path {
+                return Err(io::Error::other("injected: a snapshot's sync fails"));
+            }
+            state.synced.push(path.to_owned());
+            Ok(())
+        }
     }
 }
 
@@ -1625,7 +1739,7 @@ mod tests {
             Some(bytes.len() as u64)
         );
         match read_record(&bytes, 0, 64) {
-            Some((Record::Task { number, record: read }, next)) => {
+            Found::Whole(Record::Task { number, record: read }, next) => {
                 assert_eq!((number, next), (4, bytes.len()));
                 assert_eq!(read, record);
             }
@@ -1764,6 +1878,143 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_last_record_the_format_forbids_is_refused_and_a_torn_one_cut() {
+        let good = log_bytes(0, &[task("a", 1..=2)]);
+        // Whole records, their checksums good, of what no write makes: an entry of an operation
+        // the format hasn't, an entry with a byte too many, a task of an outcome it hasn't, a
+        // record of no kind...
+        let mut entry = Vec::new();
+        entry.extend_from_slice(&3u64.to_le_bytes());
+        entry.extend_from_slice(&2u64.to_le_bytes());
+        entry.push(b'X');
+        entry.extend_from_slice(&5u64.to_le_bytes());
+        let mut long = Vec::new();
+        entry_record(&mut long, 64, 2, &Entry::new(3, 5, Some(5u64))).expect("fits");
+        let long_payload = long[9..long.len() - 4].iter().copied().chain([0]).collect::<Vec<u8>>();
+        let mut task = Vec::new();
+        task_record(&mut task, 2, &applied("b", 3, 0, 1)).expect("fits");
+        let mut odd_outcome = task[9..task.len() - 4].to_vec();
+        odd_outcome[8 + 8 + 4 + 1] = 7;
+        for (kind, payload, what) in [
+            (b'E', entry, "an entry record"),
+            (b'E', long_payload, "an entry record"),
+            (b'T', odd_outcome, "a task record"),
+            (b'Z', vec![1, 2, 3], "a record of no kind the format has"),
+        ] {
+            let mut bytes = good.clone();
+            let at = bytes.len();
+            frame(&mut bytes, kind, &payload).expect("fits");
+            let refused = parse(&bytes, "m").expect_err("refused");
+            assert_eq!(refused.code, "invalid", "{what}");
+            assert!(
+                refused
+                    .message
+                    .starts_with(&format!("the log is invalid at byte {at}: {what} there is whole")),
+                "{}",
+                refused.message
+            );
+            // ...a writer's opening refuses the index and cuts nothing...
+            let disk = MemDisk::default();
+            {
+                let mut state = disk.state();
+                state.dir_visible = true;
+                state.dir_durable = true;
+                state.visible = Some(bytes.clone());
+                state.durable = Some(bytes.clone());
+            }
+            let (_log, parsed) = LogFile::open(Box::new(disk.clone()), "m", u64::MAX).expect("opens");
+            assert_eq!(parsed.expect_err("refused").code, "invalid");
+            assert_eq!(disk.state().visible.as_deref(), Some(&bytes[..]));
+            // ...and the same record with its checksum broken is a torn write, and is cut.
+            let last = bytes.len() - 1;
+            bytes[last] ^= 1;
+            let parsed = parse(&bytes, "m").expect("cut");
+            assert_eq!(
+                (parsed.tasks.len(), parsed.cut.map(|(bytes, _)| bytes)),
+                (1, Some((bytes.len() - at) as u64))
+            );
+        }
+        // A short read at the end is cut as well.
+        let mut short = good;
+        frame(&mut short, b'Z', &[1, 2, 3]).expect("fits");
+        short.truncate(short.len() - 2);
+        assert_eq!(parse(&short, "m").expect("cut").tasks.len(), 1);
+    }
+
+    /// The words of a 256-bit value whose 32 bytes in an entry record are `bytes`: an entry holds
+    /// a value least significant word first, each word little-endian.
+    fn holding(bytes: [u8; 32]) -> [u64; 4] {
+        let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"));
+        [word(24), word(16), word(8), word(0)]
+    }
+
+    #[test]
+    fn a_forbidden_frame_inside_an_unfinished_task_is_cut_and_one_at_a_boundary_refused() {
+        // The smallest frame the format forbids: the magic, a length of 1, a kind it hasn't, and
+        // the checksum, 13 bytes...
+        let mut planted = Vec::new();
+        frame(&mut planted, b'Z', &[]).expect("fits");
+        assert_eq!(planted.len(), 13);
+        // ...inside one 256-bit value a caller chose.
+        let mut value = [0u8; 32];
+        value[5..18].copy_from_slice(&planted);
+        let header = Header {
+            index: "m".to_owned(),
+            width: 256,
+            base_seq: 0,
+        };
+        let mut bytes = Vec::new();
+        header_record(&mut bytes, &header).expect("fits");
+        entry_record(&mut bytes, 256, 1, &Entry::new(1, 1, Some([1u64, 2, 3, 4]))).expect("fits");
+        task_record(&mut bytes, 1, &applied("a", 1, 1, 1)).expect("fits");
+        let end = bytes.len();
+        let mut task = Vec::new();
+        entry_record(&mut task, 256, 2, &Entry::new(2, 7, Some(holding(value)))).expect("fits");
+        let first = task.len();
+        entry_record(&mut task, 256, 2, &Entry::new(3, 8, Some([5u64, 6, 7, 8]))).expect("fits");
+        task_record(&mut task, 2, &applied("b", 2, 2, 2)).expect("fits");
+        let at = task
+            .windows(13)
+            .position(|window| window == planted)
+            .expect("the frame is in the entry");
+        assert!(at > 0 && at < first, "inside the first entry, not at a record's start");
+        // Written whole, the task reads, the frame inside its value read as no record...
+        let mut whole = bytes.clone();
+        whole.extend_from_slice(&task);
+        assert_eq!(parse(&whole, "m").expect("reads").tasks.len(), 2);
+        // ...and torn anywhere after the frame, inside the first entry or after it, the task is cut
+        // as an unfinished write, the frame with it.
+        for torn in [at + 13, first - 1, first + 20, task.len() - 1] {
+            let mut log = bytes.clone();
+            log.extend_from_slice(&task[..torn]);
+            let parsed = parse(&log, "m").unwrap_or_else(|error| panic!("torn at {torn}: {error}"));
+            assert_eq!(parsed.tasks.len(), 1, "torn at {torn}");
+            assert_eq!(parsed.end as usize, end, "torn at {torn}");
+            assert_eq!(parsed.cut.map(|(cut, _)| cut), Some(torn as u64), "torn at {torn}");
+            let whole_entries = usize::from(torn >= first) + usize::from(torn >= first + entry_bytes(256));
+            assert_eq!(
+                parsed.cut.map(|(_, entries)| entries),
+                Some(whole_entries),
+                "torn at {torn}"
+            );
+        }
+        // The same frame at a true boundary, after the last whole task and before the torn one,
+        // is a whole record the walk reaches, and still refuses the index.
+        let mut boundary = bytes;
+        boundary.extend_from_slice(&planted);
+        boundary.extend_from_slice(&task[..first + 20]);
+        let refused = parse(&boundary, "m").expect_err("refused");
+        assert_eq!(refused.code, "invalid");
+        assert!(
+            refused.message.starts_with(&format!(
+                "the log is invalid at byte {end}: a record of no kind the format has there is whole"
+            )),
+            "{}",
+            refused.message
+        );
+    }
+
+    #[test]
     fn damage_across_several_frames_is_cut_in_the_last_task_and_refused_before_it() {
         let bytes = log_bytes(0, &[task("a", 1..=3), task("b", 4..=6), task("c", 7..=9)]);
         let starts: Vec<usize> = bytes
@@ -1876,6 +2127,25 @@ mod tests {
     }
 
     #[test]
+    fn the_file_system_s_disk_syncs_a_file_and_a_directory_outside_the_state_directory() {
+        let root = std::env::temp_dir().join(format!("legit-hamming-sync-path-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("set").join("s1")).expect("directories");
+        fs::write(root.join("set").join("s1").join("part-00000.bin"), [1, 2, 3]).expect("a file");
+        let mut disk = FsDisk::new(&root.join("state").join("m"));
+        disk.sync_path(&root.join("set").join("s1").join("part-00000.bin"))
+            .expect("a file is synced");
+        disk.sync_path(&root.join("set").join("s1"))
+            .expect("a directory is synced");
+        disk.sync_path(&root.join("set")).expect("its parent too");
+        let missing = disk
+            .sync_path(&root.join("set").join("s9"))
+            .expect_err("a missing path isn't");
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn opening_a_log_makes_every_whole_task_durable() {
         // A process died after a task reached the file and before `fdatasync` returned: the task
         // reads whole, but only the header is durable...
@@ -1907,7 +2177,7 @@ mod tests {
         let bytes = log_bytes(base, &[task("a", base + 1..=base + 2), task("b", u64::MAX..=u64::MAX)]);
         // A snapshot covers the first task and not the second, which applied the last seq there
         // is; whether the first is kept for its repeats or dropped, the second keeps its entry...
-        for keep_since in [0, u64::MAX] {
+        for forgets in [false, true] {
             let disk = MemDisk::default();
             {
                 let mut state = disk.state();
@@ -1918,17 +2188,17 @@ mod tests {
             }
             let (mut log, parsed) = LogFile::open(Box::new(disk.clone()), "m", u64::MAX).expect("opens");
             let shortened = log
-                .shorten(&parsed.expect("reads"), u64::MAX - 1, keep_since)
+                .shorten(&parsed.expect("reads"), u64::MAX - 1, &|_| forgets)
                 .expect("shortened");
-            assert_eq!(shortened.last_seq(), u64::MAX, "{keep_since}");
+            assert_eq!(shortened.last_seq(), u64::MAX, "{forgets}");
             // ...and the log a restart reads is valid, and still holds it.
             disk.crash();
             let durable = disk.state().visible.clone().expect("the log survives");
             let reread = parse(&durable, "m").expect("reads");
-            assert_eq!(reread.last_seq(), u64::MAX, "{keep_since}");
+            assert_eq!(reread.last_seq(), u64::MAX, "{forgets}");
             let (record, range) = reread.tasks.last().expect("a task");
-            assert_eq!((record.task_id.as_str(), range.len()), ("b", 1), "{keep_since}");
-            assert_eq!(reread.tasks.len(), if keep_since == 0 { 2 } else { 1 }, "{keep_since}");
+            assert_eq!((record.task_id.as_str(), range.len()), ("b", 1), "{forgets}");
+            assert_eq!(reread.tasks.len(), if forgets { 1 } else { 2 }, "{forgets}");
         }
     }
 

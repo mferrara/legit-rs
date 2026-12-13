@@ -27,6 +27,36 @@ pub enum Error {
     },
     /// The runner itself failed, such as a thread that panicked outside any request.
     Internal(String),
+    /// The output file being resumed holds a result line this run can't resume from: a result of
+    /// another format or another program, one this runner never writes, or a line longer than
+    /// the limit. Found before any request runs.
+    NotResumable {
+        /// The output file.
+        path: PathBuf,
+        /// The line, counting from 1.
+        line: u64,
+        /// What's wrong with it.
+        reason: String,
+    },
+    /// The output file being resumed holds a success for a request's id that answers other
+    /// definitions than the request asks now, or a success for a request that can't be read now:
+    /// it was made from another input. Found when that request is read, so the results written
+    /// before it stand.
+    ResumeMismatch {
+        /// The output file.
+        path: PathBuf,
+        /// The line of the output, counting from 1, as the output is when the error is returned:
+        /// with `retry_failed`, the line of the rewritten file, without the failed lines removed.
+        line: u64,
+        /// Which request, and what differs.
+        reason: String,
+    },
+    /// A retry of failed results found the temporary file of another retry of the same output
+    /// beside it: one still running, or one stopped before it finished.
+    ResumeInProgress {
+        /// The temporary file.
+        path: PathBuf,
+    },
 }
 
 impl Error {
@@ -48,6 +78,21 @@ impl fmt::Display for Error {
                 path.display()
             ),
             Self::Internal(message) => write!(f, "the runner failed: {message}"),
+            Self::NotResumable { path, line, reason } => {
+                write!(f, "line {line} of `{}` can't be resumed: {reason}", path.display())
+            }
+            Self::ResumeMismatch { path, line, reason } => write!(
+                f,
+                "line {line} of `{}` doesn't answer what is asked now: {reason}; resume an output only with the input \
+                 and definitions that made it",
+                path.display()
+            ),
+            Self::ResumeInProgress { path } => write!(
+                f,
+                "`{}` is the temporary file of another `--retry-failed` of this output: one may be running, or an \
+                 earlier one was stopped before it finished; once sure none is running, delete it and retry",
+                path.display()
+            ),
         }
     }
 }

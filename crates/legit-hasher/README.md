@@ -99,7 +99,7 @@ echo '{"id": "cat", "path": "cat.jpg", "options": {"format": 1, "definitions": [
 ```
 
 ```json
-{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.10","hashes":"0.2.4","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
+{"format":1,"id":"cat","line":1,"status":"success","width":1024,"height":768,"source":{"bytes":232481,"sha1":"4f1c…"},"decode":{"format":"jpeg","frames":1,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.11","hashes":"0.2.5","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"pdq-v1","value":"pdq-v1:e2a1…","quality":87},{"id":"perceptual-v1","value":"perceptual-v1:c3f00f3c99a5a55a"}]}
 ```
 
 Store each `value` as it is: it names its definition and parses back with `legit-hashes`. (Long
@@ -130,7 +130,7 @@ One JSON object per line. Blank lines are skipped. A request has an `id`, exactl
 | `base64` | Image bytes, standard base64 (RFC 4648 section 4, padding optional), for images sent from another machine. At most `limits.max_inline_bytes`, which `info` states. |
 | `options.format` | The format version, `1`. Required. |
 | `options.definitions` | One to 16 definitions to compute, each `{"id": ..., <parameters>}`. Results come back in the same order. The same id may appear twice with different parameters; the same definition with the same parameters twice is `invalid_options`. |
-| `options.orientation` | `"ignore"` (the default) hashes the pixels as stored. `"apply"` turns them upright by the file's EXIF orientation tag first. Use one setting for every hash you'll compare. |
+| `options.orientation` | `"ignore"` (the default) hashes the pixels as stored. `"apply"` turns them upright by the file's EXIF orientation tag first: an entry of one SHORT, as the tag is defined; an entry of another type or a count other than 1 is no orientation, and the pixels are hashed as stored. Use one setting for every hash you'll compare. |
 
 A field the format doesn't define is refused, so a misspelt option fails loudly rather than being
 ignored. `options` may take at most 64 KiB (65,536 bytes) of JSON: on the command line as compact
@@ -183,7 +183,7 @@ frame doesn't cover is transparent black, and the background colour the file nam
 A result for an animated GIF of three frames, from a build with the `gif` feature:
 
 ```json
-{"format":1,"id":"loop","line":1,"status":"success","width":48,"height":32,"source":{"bytes":3266,"sha1":"f02f57391813190bffc0e483442f17e723b824ff"},"decode":{"format":"gif","frames":3,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.10","hashes":"0.2.4","decoder":"image 0.25.10","decoders":{"gif":"gif 0.14.2","jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"pdq-v1","value":"pdq-v1:59cfa56052afa56052afa5300ffaf0350feaf035a3601bca5a9f50355a9f7035","quality":100},{"id":"perceptual-v1","value":"perceptual-v1:d4567c567ca90356"}]}
+{"format":1,"id":"loop","line":1,"status":"success","width":48,"height":32,"source":{"bytes":3266,"sha1":"f02f57391813190bffc0e483442f17e723b824ff"},"decode":{"format":"gif","frames":3,"orientation_tag":null,"orientation_applied":false,"truncated":false},"runner":{"name":"legit-hasher","version":"0.1.11","hashes":"0.2.5","decoder":"image 0.25.10","decoders":{"gif":"gif 0.14.2","jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"pdq-v1","value":"pdq-v1:59cfa56052afa56052afa5300ffaf0350feaf035a3601bca5a9f50355a9f7035","quality":100},{"id":"perceptual-v1","value":"perceptual-v1:d4567c567ca90356"}]}
 ```
 
 One decode serves every image definition in a request. With `pdq-v1` or `blockhash-v1` the file is
@@ -214,7 +214,7 @@ One JSON object per line, one per non-blank request line, with its fields in thi
 | `decode` | image decoded | `format` (`jpeg` or `png`, or `gif` in a build with the `gif` feature), `frames` (how many the file holds, counted from its structure; the first is hashed), `orientation_tag` (the EXIF tag, or `null`), `orientation_applied`, and `truncated` (below). |
 | `runner` | always | `name`, `version`, `hashes`, `decoder` and `decoders`, so every stored hash can record what made it; below. |
 | `hashes` | on success | One entry per requested definition, in request order. |
-| `timings` | with `--timings`, once a request was read | `read_us`, `decode_us` and `total_us`, in microseconds. |
+| `timings` | with `--timings`, once a request was read | `read_us`, `decode_us` and `total_us`, in microseconds, timed from the moment the request was read: parsing its line and decoding inline base64 come before, and are in none of them. `read_us` is reading the file at `path` (with `serve`, fetching the `image_url`), absent for text and inline bytes; `decode_us` is decoding the image and converting it for each definition, orientation included; `total_us` is all of it with every definition. |
 
 `runner` names the program and the code beneath it, each with its exact release:
 
@@ -260,7 +260,7 @@ Each entry of `hashes` is one of:
 A complete error line:
 
 ```json
-{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.10","hashes":"0.2.4","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}}}
+{"format":1,"id":"upload-17","line":43,"status":"error","error_type":"decode_failed","error":"unsupported format: gif; the runner decodes jpeg and png","detected_format":"gif","source":{"bytes":43,"sha1":"2daeaa8b5f19f0bc209d976c02bd6acb51b00b0a"},"runner":{"name":"legit-hasher","version":"0.1.11","hashes":"0.2.5","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}}}
 ```
 
 ### Damaged files
@@ -312,7 +312,16 @@ One entry of `hashes`, in its `error_type`:
 `0` when every request succeeded with every definition, `1` when any request or definition failed
 (each failure is a result line, and the run went on), `2` when the run itself couldn't go on: a
 mistaken flag, an unreadable input, an unwritable output, or an output to resume that isn't this
-runner's.
+runner's or doesn't answer the input (see [Resuming](#resuming)). A resumed run's status is that
+of the whole output: a failed result kept from an earlier run is a failed request still, so it
+makes the status `1` even when every request this run handled succeeded. `--retry-failed` runs
+those requests again, and the status is then theirs.
+
+When the output can't be written, or a resumed result doesn't answer its request, `run` ends
+early with `2` and doesn't wait for more input, even while its input stays open. The output then
+holds every result line written before the request that ended the run, in request order (as they
+finished with `--unordered`), flushed before the program exits, and nothing after; when the output
+itself failed, only as much of that as it took, so a resume cuts a torn last line.
 
 ## Running a large batch
 
@@ -335,7 +344,22 @@ legit-hasher run --input requests.jsonl --output results.jsonl --progress 30
   accident: resume it, or remove it.
 
 Every flag that takes a value takes it as the next argument or after `=`: `--jobs 4` or
-`--jobs=4`. `legit-hasher help`, `-h` or `--help` prints every command and flag, and
+`--jobs=4`. As the next argument, a value that begins with `--` is refused, exiting `2` and naming
+the flag, since it is another flag left without its value's place: `--output --resume` is a
+mistake, never a file named `--resume`. Written after `=`, such a value is taken:
+`--output=--resume`. Before any request is read, no error quotes anything the program read, from
+the command line or from any file a flag names: not a usage error, and not the refusal of the
+input, the output or an output to resume (its lines, ids, `runner.name` and every other field
+included), a hosts file, the stats or events file or socket, or the Redis URL. Each names the flag;
+an argument no flag takes, a repeated flag's value, or a line of a hosts file or of the output by its
+position; a fixed reason, with this program's own constants such as the format it writes or a limit
+it was given; and where it helps, the operating system's own error. So a Redis URL given in the
+wrong place doesn't reach standard error, or a journal, with its password. Once requests are being
+read, an error about a request's own content, or a resumed result that doesn't answer its request,
+which names the output's line and the input's, keeps its own rules. A switch, a flag that takes none (`--unordered`, `--timings`, `--resume`,
+`--retry-failed`, and `serve`'s `--no-fast`, `--allow-http` and `--timings`), is on when given and
+off when not; written with a value, such as `--allow-http=false`, it is a mistake that exits `2`,
+never a switch turned on. `legit-hasher help`, `-h` or `--help` prints every command and flag, and
 `legit-hasher --version` or `-V` the version; both exit `0`.
 
 ### Resuming
@@ -346,17 +370,58 @@ When a run over millions of files stops, run the same command again with `--resu
 legit-hasher run --input requests.jsonl --output results.jsonl --resume
 ```
 
-Every request whose `id` already has a result line in the output is skipped, successful or
-failed, and the rest are appended. A line without its newline at the end of the file, which a
-killed process can leave, isn't trusted: it's cut off and that request runs again. A request whose
-line had no readable id is matched by its line number instead, so the input must be the same file.
-`--retry-failed` also removes the failed results from the output and runs those requests again.
+Results are matched to requests **by `id`**: every request whose `id` already has a result line in
+the output is skipped, successful or failed, and the rest are appended. A request whose line had no
+readable id is matched by its line number instead. So resume an output only with the input, and
+the definitions, that made it: the same file, or one whose requests keep their ids and options.
+Resuming checks what it can:
+
+- **Before any request runs**, every complete line of the output must be a result of this runner:
+  `format` `1`, `runner.name` `legit-hasher`, no field a result line doesn't have, a `success`
+  with its `hashes` (1 to 16 of them, each with a `value` or an `error_type`) and an `error` with
+  its `error_type`. Any other line ends the run with exit status `2`, naming the line, and nothing
+  is written. `runner.version` and the releases beside it may differ: an output of an earlier
+  release resumes.
+- **When a request is skipped** because the output holds a success for its id, that success must
+  answer what the request asks now. Compared, entry by entry in order: how many `hashes` entries
+  there are and how many `definitions` the request gives; each entry's `id` and the request's
+  definition `id`; and for each entry that gave a value, the parameters it reports, its `tokens`
+  or `shingle` and how many `chunk_keys` and `band_keys` it returned, against those the request
+  gives. An entry that gave an error reports no parameters, so only its `id` is compared. A
+  definition the request now gives with a parameter refused never matches an entry with a value.
+  A mismatch, or a request that can't be read now where the output holds a success for its id,
+  ends the run with exit status `2`, naming the output's line and the input's (after
+  `--retry-failed`, the line in the output as rewritten, without the failures removed); the results
+  written before it stand, and are right. Not compared: the source (`path`, `text` or `base64`)
+  and `orientation`, which a result doesn't echo, and an error line, which answers no
+  definitions.
+
+A line without its newline at the end of the file, which a killed process can leave, isn't
+trusted: it's cut off and that request runs again. No line longer than `--max-line-bytes` plus
+1 MiB is read, which is more than a result of any request within `--max-line-bytes` takes; a longer
+one ends the run, so give the `--max-line-bytes` the output was made with. Resume with that limit,
+too, never a smaller one: a request over the smaller limit can't be read, so it isn't matched to
+its id's result. It runs as an `invalid_request` matched by its line, appended beside the success
+the output already holds for it, and the run exits `1`.
+
+`--retry-failed` also removes the failed results from the output and runs those requests again. It
+writes the results it keeps to a temporary file beside the output, named for it and the process,
+such as `results.jsonl.resume-tmp.4242`, created afresh and never reused, and then puts it in the
+output's place; on an error it removes it and leaves the output as it was. If a temporary file of
+the same output is already there, the retry doesn't start: another retry may be running, or an
+earlier one was stopped before it finished. The error says so, without the file's name, which is
+the output's plus `.resume-tmp` and a process id; once sure no retry is
+running, delete it and run the retry again. That check is made once, at the start: two retries
+started together can both pass it, and a plain `--resume` running beside a retry isn't detected at
+all. The rule for a caller is one run per output file at a time.
+
 In request order, a resumed run's output is byte for byte what an uninterrupted run would have
 written, apart from any retried failures, which come last.
 
-Resuming holds a 128-bit hash of each finished id, about 32 bytes a request: about 3.2 GB for 100
-million. For batches that large, split the input into files of a few million requests and run
-them one after another.
+Resuming holds a 128-bit hash of each finished id, a 64-bit fingerprint of the definitions its
+success answered, and its line: about 64 bytes a request, so about 6.4 GB for 100 million. For
+batches that large, split the input into files of a few million requests and run them one after
+another.
 
 ### Feeding it a list of files
 
@@ -386,7 +451,9 @@ Bit hashes give their Hamming `distance` and width in `bits`; signatures give `m
 Hashes of different definitions, or a hash and a signature, give `error_type: "mismatch"`; a value
 that doesn't parse gives `invalid_hash`, and a line that isn't a pair `invalid_request`.
 
-`distance` takes `--input FILE` and `--output FILE` as `run` does, and nothing else. Like `run`'s,
+`distance` takes `--input FILE`, `--output FILE` and `--max-line-bytes N` as `run` does, and
+nothing else: a line longer than `N` bytes (8 MiB by default) gives `invalid_request` and is never
+held whole. Like `run`'s,
 its `--output` refuses a file that already exists, exiting `2` without touching it. Its exit
 status is `run`'s: `0` when every pair was compared, `1` when any line failed, `2` when it couldn't
 go on.
@@ -398,7 +465,7 @@ go on.
 ```json
 {
   "format": 1,
-  "runner": {"name": "legit-hasher", "version": "0.1.10", "hashes": "0.2.4", "decoder": "image 0.25.10",
+  "runner": {"name": "legit-hasher", "version": "0.1.11", "hashes": "0.2.5", "decoder": "image 0.25.10",
              "decoders": {"jpeg": "zune-jpeg 0.5.15", "png": "png 0.18.1"}},
   "definitions": [
     {"id": "pdq-v1", "input": "rgba", "bits": 256, "returns": ["value", "quality", "chunk_keys"], "parameters": ["chunk_keys"]},
@@ -407,7 +474,7 @@ go on.
   "image_formats": ["jpeg", "png"],
   "limits": {"max_file_bytes": 67108864, "max_side": 16384, "max_decoder_bytes": 268435456, "max_metadata_bytes": 268435456, "max_pixels": null,
              "max_text_bytes": null, "max_definitions": 16, "max_options_bytes": 65536, "max_shingle": 64,
-             "max_line_bytes": 8388608, "max_inline_bytes": 6291456, "worker_peak_bytes": 4102029312},
+             "max_line_bytes": 8388608, "max_inline_bytes": 6291456, "worker_peak_bytes": 4110417920},
   "cpu": {"arch": "x86_64", "model": "…", "logical_cores": 32,
           "features": {"avx2": true, "avx512f": true, "avx512vpopcntdq": true, "fma": true, "popcnt": true, "sse2": true, "sse4.2": true}},
   "pdq_arithmetic": "native-f32",
@@ -444,7 +511,7 @@ Unless one says otherwise, the measurements under this heading come from the cra
 runs of December 2026, on x86-64 Linux machines with glibc, over generated and public-domain files.
 
 Memory is bounded on any input. At most `4 × jobs + 4` requests are in flight, read and not yet
-written, and no line longer than `--max-line-bytes` (8 MiB by default) is held. In a measurement,
+written, and no line longer than `--max-line-bytes` (8 MiB by default, at most 1 GiB) is held. In a measurement,
 a run of 200,000 short texts peaked at 11 MB, the same as a run of a few.
 
 Each worker needs memory for the image it's hashing: about **14 bytes a pixel** with `pdq-v1` and
@@ -454,8 +521,13 @@ a 23-megapixel photograph, measured. The decoder's limits bound the worst case: 
 compressed ICC profile, and a file of at most 64 MiB, so one worker never needs more than
 `limits.worker_peak_bytes`, about 3.8 GiB. `--max-pixels N` lowers that bound to about `14 × N`
 bytes plus the file and 16 MiB of metadata (`limits.max_metadata_bytes`).
-`limits.worker_peak_bytes` also counts one request line (`--max-line-bytes`, 8 MiB by default),
-which `run` holds and `serve` doesn't read. The 16 MiB is what the decoder is allowed for metadata
+`limits.worker_peak_bytes` also counts the copies of the request held beside its decoded bytes.
+`run` holds a request's line and, while it decodes inline base64, the base64 string read from it:
+two of `--max-line-bytes` (8 MiB by default). A `serve` task's inline `image_data` is held in the
+stream entry as read and in the task's own copy of its fields: two of the stream's entry limit,
+64 MiB. In a build with the `serve` feature the larger pair, the entries', is counted, so the
+figure bounds both commands: 4,227,858,432 bytes rather than 4,110,417,920 with no other limit
+given. The 16 MiB is what the decoder is allowed for metadata
 while the size is read, not a ceiling on all the memory that read takes: to tell that a PNG's
 profile was kept, the decoder hands back its own copy, so a kept profile exists twice for a
 moment. It refuses as
@@ -474,9 +546,13 @@ decoder keeps, and 64 KiB for the decoder's own buffers; the runner counts all o
 `too_large`, and with `--max-pixels N` also refuses a first frame of more than `N` pixels and
 metadata of more than the 16 MiB above, so the bound `info` states holds for GIF as it stands.
 
-Choose `--jobs` so that `jobs × (file + 16 MiB + 14 × the largest image's pixels)` fits in memory,
-and no more than the cores. For camera originals of up to 50 megapixels, with files of up to
-64 MiB, that's about 780 MB a job; for thumbnails, memory doesn't limit it.
+Choose `--jobs` so that `jobs × (file + 16 MiB + 14 × the largest image's pixels + 2 ×
+--max-line-bytes)` fits in memory, and no more than the cores; the last term is the request's line
+and the base64 read from it, which `limits.worker_peak_bytes` counts. For camera originals of up to
+50 megapixels, with files of up to 64 MiB and the default 8 MiB lines, that's about 800 MB a job:
+800,663,296 bytes, what `info --max-pixels 50000000` reports in a build without `serve` (one with
+`serve` reports 918,103,808, as it counts `serve`'s larger pair of task entries, which `run` never
+holds). For thumbnails, memory doesn't limit it.
 
 ### The allocator
 
@@ -645,7 +721,7 @@ The result is a flat map: `task_id` `app_1`, `status` `success`, the echoed `mod
 `model_id`, `task_name` and `model_name`, `worker_id`, `processing_ms`, and `result`:
 
 ```json
-{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.10","hashes":"0.2.4","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
+{"format":1,"id":"app_1","status":"success","runner":{"name":"legit-hasher","version":"0.1.11","hashes":"0.2.5","decoder":"image 0.25.10","decoders":{"jpeg":"zune-jpeg 0.5.15","png":"png 0.18.1"}},"hashes":[{"id":"simhash-v1","tokens":"words","value":"simhash-v1:…"}]}
 ```
 
 `legit-streams`' `producer` example sends tasks of this kind from Rust too.
@@ -934,16 +1010,21 @@ Give every worker on a group the same allowlist: any worker may take any task.
 one in flight holds its source, up to `--max-fetch-bytes` for a URL or the decoded `image_data`,
 plus about 14 bytes a pixel while it hashes (see [Memory and `--jobs`](#memory-and---jobs)); a text
 task holds its text, at most `--max-text-bytes` (1 MiB), and little more. With the default
-`--max-pixels` of 50 million, one image task can need about 780 MB (`14 × 50,000,000` bytes, plus
-a file of up to 64 MiB, plus 16 MiB of metadata), so the worst case is `--jobs`
-times that, plus the fast lane's `--fast-jobs` text tasks.
+`--max-pixels` of 50 million, one image task by `image_url` can need about 784 MB (`14 × 50,000,000`
+bytes, plus a fetched body of up to 64 MiB, plus 16 MiB of metadata), and a task with inline
+`image_data` 128 MiB more, about 918 MB, as its stream entry and the task's copy of it, each up to
+64 MiB, are held while it runs; so the worst case is `--jobs` times that, plus the fast lane's
+`--fast-jobs` text tasks.
 
 The default job count follows the CPUs, not the memory. Set `--jobs`, `--max-pixels` and a memory
-limit on the process together, so that `jobs × (file + 16 MiB + 14 × max-pixels)` fits under the
-limit (`info --max-pixels N` reports one job's bound as `limits.worker_peak_bytes`, which also
-counts one request line, `--max-line-bytes`, 8 MiB by default, that `serve` doesn't read): on an
-8-core machine with 4 GB for the worker, about 3.1 GB at `--jobs 4 --max-pixels 50000000`, or about 3.5 GB at `--jobs 8 --max-pixels
-25000000`.
+limit on the process together, so that `jobs × (file + 16 MiB + 14 × max-pixels + 128 MiB)` fits
+under the limit. The last term, 128 MiB, applies only to tasks that carry `image_data`; leave it out
+only when no producer sends inline images. `info --max-pixels N`, in a build with `serve`, reports
+that whole sum for one job as `limits.worker_peak_bytes`, so `jobs × limits.worker_peak_bytes` is
+the figure to fit. On an 8-core machine with 4 GB for the worker, for every kind of task:
+about 3.7 GB at `--jobs 4 --max-pixels 50000000` (918,103,808 bytes a job), or about 3.5 GB at
+`--jobs 8 --max-pixels 16000000` (442,103,808 bytes a job). `--jobs 8 --max-pixels 25000000` needs
+about 4.5 GB (568,103,808 bytes a job) with inline `image_data`, and about 3.5 GB without it.
 
 With `image_url` the time is the fetch, not the hash (about 3 ms for an image of this size), so
 the right `--jobs` is several times the cores, within the memory bound. In one run on a 16-core
@@ -991,11 +1072,22 @@ Standard error carries JSON lines: the log lines of the worker and of `legit-str
 never hold a payload, and a heartbeat every `--heartbeat` seconds (30):
 
 ```json
-{"timestamp":"…","level":"INFO","message":"Heartbeat","state":"running","consumer":"legit-hasher-host1_4242","uptime_s":600,"in_flight":7,"done":81211,"failed":12,"fast_done":930,"fast_failed":0,"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3,"target":"legit_hasher::serve_command"}
+{"timestamp":"…","level":"INFO","message":"Heartbeat","state":"running","consumer":"legit-hasher-host1_4242","uptime_s":600,"in_flight":7,"done":81211,"failed":12,"fast_done":930,"fast_failed":0,"released":0,"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3,"target":"legit_hasher::serve_command"}
 ```
 
 `in_flight` is the bulk tasks running, `done` and `failed` the bulk tasks answered and those that
-failed, and `fast_done` and `fast_failed` the same on the fast lane; `fetched` and `fetched_bytes`
+failed (a task whose handler panicked is answered with an `internal` error, so it's in both),
+`released` the bulk tasks given back unanswered, for another worker to run, after their handler
+started: those the handler gave back itself, abandoned at a stop or on a lost lease, and those
+whose lease is found lost by the time the handler returns (the worker asks once, then), whose
+answer the worker discards; and `fast_done` and
+`fast_failed` the same on the fast lane, whose worker answers a task its handler abandons with an
+`internal` error rather than release it, so it releases none. A released task is neither `done`
+nor `failed`. One case stays counted as answered: a bulk task whose handler is still running when
+`--shutdown-grace` ends is released by the worker while it runs, and the handler can't learn of
+that release, so when it returns its task is counted in `done` (and in `failed` if its answer
+failed), recorded in the events file and finished on the events socket with that answer's
+outcome, though the worker discards the answer. `fetched` and `fetched_bytes`
 count the URLs fetched; `connections_opened` the connections opened to fetch them, TLS included,
 `connections_reused` the requests written to a connection an earlier fetch had opened, and
 `connect_retries` the requests tried again after a failure at the connect level. With
@@ -1011,7 +1103,7 @@ read, such as a metrics agent or a status page, without parsing the log. Without
 is written.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.10","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":10886,"waiting_exact":false,"pending":64,"length":10950}}
+{"format":1,"program":"legit-hasher","version":"0.1.11","state":"running","at":1796245000,"started_at":1796200000,"interval_s":30.0,"jobs":64,"in_flight":7,"bulk":{"answered":81211,"failed":12,"released":0,"rate_per_s":271.3,"median_ms":71.0,"p95_ms":240.0},"fast":{"answered":930,"failed":0,"rate_per_s":0.4,"median_ms":0.3,"p95_ms":0.9},"fetch":{"fetched":81190,"fetched_bytes":2377120055,"connections_opened":9,"connections_reused":81181,"connect_retries":3},"definitions":{"pdq-v1":81199,"perceptual-v1":81199},"backlog":{"waiting":10886,"waiting_exact":false,"pending":64,"length":10950}}
 ```
 
 Every count is since the worker started.
@@ -1027,11 +1119,12 @@ Every count is since the worker started.
 | `in_flight` | Bulk tasks running now. |
 | `bulk`, `fast` | Each lane's tasks; `fast` is `null` when the worker serves no fast lane (`--no-fast`). |
 | `….answered`, `….failed` | Tasks answered, and of those the ones that failed, as the heartbeat's `done` and `failed`, `fast_done` and `fast_failed`. A failed task is an answered one too: `failed` is part of `answered`, not beside it. |
+| `bulk.released` | The heartbeat's `released`: tasks the handler gave back unanswered, abandoned at a stop or on a lost lease, and tasks whose lease is found lost by the time the handler returns; neither answered nor failed. A task whose handler is still running when `--shutdown-grace` ends isn't among them: it's counted as answered, as the heartbeat's description says. The bulk lane's only. |
 | `….rate_per_s` | Tasks answered in the interval over its length. |
-| `….median_ms`, `….p95_ms` | The median and 95th percentile of the time the worker spent on each task answered in the interval, up to the moment its handler returned, read to the microsecond on the clock the result's `processing_ms` is read from. `processing_ms` is taken later, when the result is written, so it is never less and on a busy machine can be more. Both figures are accurate to within 10% of those times: they come from fixed buckets, none wider than 10% of its lower bound, from 0.01 ms to 10 minutes. `null` when no task was answered in the interval. |
+| `….median_ms`, `….p95_ms` | The median and 95th percentile of the time the worker spent on each task answered in the interval, up to the moment its handler returned, read to the microsecond on the clock the result's `processing_ms` is read from. `processing_ms` is taken later, when the result is written, so it is never less and on a busy machine can be more. From 0.01 ms to 10 minutes both figures are accurate to within 10% of those times: they come from fixed buckets, none wider than 10% of its lower bound. Every time under 0.01 ms shares one first bucket and is given as 0.01 ms, so a figure of 0.01 means at most that, not about that; every time from the last bound, at or past 10 minutes, is given as that bound, so there the figure means at least that. `null` when no task was answered in the interval. |
 | `fetch` | The heartbeat's `fetched`, `fetched_bytes`, `connections_opened`, `connections_reused` and `connect_retries`. |
 | `definitions` | For each definition, how many values it has computed without an error, both lanes together. A definition no task has asked for is absent; one asked for that has only failed, or only in tasks that failed before hashing, such as on a fetch or a decode, is `0`. |
-| `backlog` | The bulk task stream's group, read with `XINFO GROUPS`: `waiting`, the tasks not yet delivered to any worker; `waiting_exact`, `true` when `waiting` is the server's own count (the group's `lag`) and `false` when it is an estimate or `null`; `pending`, the tasks delivered and not yet answered, by every worker of the group; and `length`, the stream's length when it was read, which is only when the server gave no lag, else `null`. Without a lag, `waiting` is the estimate `length` less `pending`, never below 0, and `null` only when the length couldn't be read either. Read once a document, on a connection of its own and never one a task uses, for at most 2 s; `backlog` is `null` when it couldn't be read. |
+| `backlog` | The bulk task stream's group, read with `XINFO GROUPS`: `waiting`, the tasks not yet delivered to any worker; `waiting_exact`, `true` when `waiting` is the server's own count (the group's `lag`) and `false` when it is an estimate or `null`; `pending`, the tasks delivered and not yet answered, by every worker of the group; and `length`, the stream's length when it was read, which is only when the server gave no lag, else `null`. Without a lag, `waiting` is the estimate `length` less `pending`, never below 0, and `null` only when the length couldn't be read either. Read once a document, on a connection of its own and never one a task uses, for at most 2 s; `backlog` is `null` when it couldn't be read in that time, and a read that answers later is dropped, never written in a later document as if current. While a read is still unanswered no other is started, so those documents carry `null` too. |
 
 `rate_per_s`, `median_ms` and `p95_ms` are `null` in the first document. The file never holds a
 stream, group, consumer, key prefix, host or application name, a URL or an address, an error's
@@ -1090,7 +1183,7 @@ Wants=network-online.target
 [Service]
 EnvironmentFile=/etc/legit-hasher/env
 ExecStart=/usr/local/bin/legit-hasher serve --jobs 4 --max-pixels 50000000 --allow-hosts-file /etc/legit-hasher/hosts
-# Four jobs at 50 million pixels need about 3.1 GB; the limit stops the worker past that...
+# Four jobs at 50 million pixels need about 3.7 GB with inline image_data; the limit stops the worker past that...
 MemoryMax=4G
 # glibc's own allocator settings rather than the program's, if you prefer memory to speed:
 # Environment=LEGIT_HASHER_MALLOC=default
@@ -1119,7 +1212,7 @@ times. The log has no line per task, and gets none. Without the flag nothing is 
 nothing is recorded.
 
 ```json
-{"format":1,"program":"legit-hasher","version":"0.1.10","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
+{"format":1,"program":"legit-hasher","version":"0.1.11","state":"running","started_at":1796250904,"seq":812,"from_ms":1796251199121,"at_ms":1796251200123,"count":3,"dropped":0,"records":[[3,0,1,229104],[9,0,1,231877],[11,1,1,412]]}
 ```
 
 | Field | What it is |
@@ -1206,7 +1299,7 @@ under fixed keys:
 | `lane` | `0` bulk, `1` fast. |
 | `slot` | The task's slot on its lane: the lowest number from `0` that no other running task of the lane holds, taken at the start and freed at the finish, and the same in both. With `--jobs 64` the bulk lane's slots are `0` to `63`, and no two running tasks ever hold one, so a display can draw a slot as a row. |
 | `kind` | What the task asks to be hashed, from its payload field alone: `1` an image (`image_data` or `image_url`), `2` a text (`text_data`), `0` anything else, such as a distance task or a payload that can't be told. |
-| `ok` | On a finish only: `1` answered without a failure, `0` failed, exactly as the stats file counts `failed`. |
+| `ok` | On a finish only: `1` answered without a failure, `0` failed, exactly as the stats file counts `failed`; and `0` too for a task the stats file counts as `released`, not `failed`, which the events file leaves out. A task whose handler is still running when `--shutdown-grace` ends finishes with its answer's outcome, as the stats file counts it. |
 | `us` | On a finish only: the microseconds the worker spent on the task, on the clock the result's `processing_ms` and the events file read, up to the moment its handler returned: never more than the result's `processing_ms` (allowing for its cut to whole milliseconds), and on a busy machine less. |
 
 A datagram never holds a task id or entry id, a `model_type`, `model_id` or `model_name`, a
@@ -1311,7 +1404,7 @@ the order they are installed. It doesn't repeat what
 The names are examples: the allowed host `images.example.com`, the Redis unit `streams-redis` on
 port 6390, the private address `192.0.2.10`, the events group `legit-hasher-events`. The commands
 are for Debian and Ubuntu, run as root, from the crate's own directory: `cargo install` (below)
-leaves its source in cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hasher-0.1.10/`.
+leaves its source in cargo's registry, at `$CARGO_HOME/registry/src/*/legit-hasher-0.1.11/`.
 `legit-hamming` ships the same two Redis files, and one Redis may serve both kinds of worker.
 
 ### Redis
@@ -1370,7 +1463,7 @@ been written or tested yet.
 ### Installing the program
 
 ```sh
-cargo install --locked legit-hasher --version 0.1.10 --features serve --root /usr/local
+cargo install --locked legit-hasher --version 0.1.11 --features serve --root /usr/local
 ```
 
 Keep the release before it for a rollback: for example, install each release under its own
@@ -1401,7 +1494,8 @@ The journal shows the settings at the start, then a heartbeat line every 30 seco
 is there once the worker has started. The example's `--jobs 4`, `--max-pixels 50000000` and
 `MemoryMax=4G` follow [Sizing a worker](#sizing-a-worker): for small images fetched by URL, raise
 `--jobs` to several times the cores and lower `--max-pixels`, keeping
-`jobs × (fetch + 16 MiB + 14 × pixels)` under `MemoryMax`.
+`jobs × (fetch + 16 MiB + 14 × pixels + 128 MiB)` under `MemoryMax`, the last term for tasks that
+carry `image_data`.
 
 ### The events socket
 
@@ -1559,7 +1653,8 @@ println!("{}", outcome.to_json());
 ```
 
 `run` drives a batch over any reader and writer, and `Finished::load` reads an output to resume.
-`distances` backs the `distance` command, over any reader and writer, and `compare` compares one
+`distances` backs the `distance` command, over any reader and writer, refusing a line over 8 MiB as
+`invalid_request` (`distances_with_limit` takes another limit), and `compare` compares one
 line of it; `Info::detect` backs `info`. With the `serve` feature, `serve::Server` runs the worker
 on any `legit_streams::Streams`, the in-memory double included, and `serve::Fetcher` is the URL
 client with its `FetchPolicy`, whose `check_url` says whether a URL would be fetched, without
@@ -1597,7 +1692,13 @@ tests'; `internal` is a unit test of the
 batch runner, a panic inside one request from a stand-in hasher, which every other request
 outlives. Other tests check that one job and eight give the same output and that unordered output
 holds the same lines; that a run cut at any point, mid-line included, resumes to exactly the full
-output; malformed and oversized lines, an empty input, a file that vanishes between listing and
+output, exiting `1` for the failures it keeps; that a resume refuses, before anything runs and
+writing nothing, an output line of another format or runner, with a field a result doesn't have or
+without what a success or an error carries, and stops, naming both lines, at a kept success whose
+definitions, nine ways changed, differ from the request's; that `--retry-failed` refuses a
+temporary file of another retry, with or without a process id, leaves it untouched and leaves none
+of its own; that `run` exits `2` at once when its output fails while its input stays open; every
+switch of every command written with `=true`, `=false` and `=`, refused; malformed and oversized lines, an empty input, a file that vanishes between listing and
 reading, and a million short requests in bounded memory; every EXIF orientation against the
 `image` crate's own rotations; cut JPEGs; an existing `--output` left untouched; and that `info`
 lists every definition `legit-hashes` exports; and that `--help` or `-h` after each command prints the
@@ -1657,6 +1758,95 @@ and user, and takes back only one whose response was read to its end. No test re
 machine.
 
 ## Changes
+
+### 0.1.11
+
+**Fixed: a switch written with a value is refused, and a flag's value is never another flag.** `--allow-http=false` turned plain-HTTP
+fetching **on**: every switch ignored a value written after `=`, whatever it said. Now a switch
+written with any value, `=true`, `=false` or `=` alike, is a usage error that names it and exits
+`2` before anything runs: `serve`'s `--allow-http`, `--no-fast` and `--timings`, `run`'s
+`--unordered`, `--timings`, `--resume` and `--retry-failed`, and `--help`. **Check every unit
+file, script or wrapper that starts `legit-hasher` for a switch written with a value**: one that
+was ignored before now stops the program, and a `--allow-http=false` there has been fetching plain
+`http` URLs all along. From the other side, a flag that takes a value, given it as the next
+argument, refuses one that begins with `--`, with exit status `2`: `serve --consumer --allow-http`
+named the consumer `--allow-http` and left plain HTTP off without a word, and `run --output
+--resume` wrote a file named `--resume`. Written after `=`, as `--output=--resume`, such a value is
+still taken. Before any request is read, no error quotes anything the program read any more, from
+the command line or from a file a flag names, the output being resumed included: it names the flag,
+an argument, a repeated flag's value or a line of a file by its position, a fixed reason and the
+operating system's error, so a Redis URL given in the wrong place, such as after `--redis=` and a
+space, no longer reaches standard error with its password. An output that can't be resumed is named
+as the `--output` file, not by its path, and its lines' fields, such as another program's
+`runner.name`, aren't quoted. `--max-line-bytes`
+takes at most 1 GiB (1073741824), and a larger value is a usage error: one at or near the largest
+number a `usize` holds made a resumed run read its output as empty and run every request again,
+appending duplicates. The library's arithmetic on the limit saturates too.
+
+**Changed: resuming checks what it resumes.** `run --resume` refuses, before any request runs, an
+output line that isn't a result of this runner of format `1`: another format, another program's
+`runner.name`, a field a result line doesn't have, or a success without its `hashes`. A request
+skipped because the output holds a success for its id must ask the definitions that success
+answered: each entry's `id`, and its `tokens` or `shingle` and its count of `chunk_keys` and
+`band_keys` where it gave a value; otherwise the run stops with exit status `2` there. A request
+that can't be read now, where the output holds a success for its id, ends the run with exit status
+`2` too. See
+[Resuming](#resuming) for exactly what is compared. No line longer than `--max-line-bytes` plus
+1 MiB is read. Resume with the `--max-line-bytes` the output was made with: a request over a
+smaller limit runs as an `invalid_request` appended beside its kept success, and the run exits `1`.
+Resuming holds about 64 bytes a request where it held about 32.
+
+**Changed: a resumed run's exit status is the whole output's.** A failed result kept from an
+earlier run makes the status `1`, as the help and this README said; it was `0` when every request
+this run handled succeeded.
+
+Fixed: `--retry-failed` writes the results it keeps to a temporary file named for the output and
+the process, created afresh, and removes it on every error, where it truncated a file of a fixed
+name before reading and left it behind on an error. A temporary file of another retry of the same
+output, or one left by a retry that was stopped, makes it refuse to start with an error saying so,
+naming the file only by the `.resume-tmp` its name adds; delete it once sure no retry is running. The check is made once, at the start: two retries
+started together can both pass it, and a plain `--resume` beside a retry isn't detected, so run one
+run per output file at a time.
+
+Fixed: `run` exits `2` at once when its output can't be written, or a resumed result doesn't
+answer its request, even while its input stays open, where it waited for the input to end; the
+results written before are flushed to the output first.
+
+Fixed, `serve`: the stats file's `backlog` is only ever a read made for that document. A read that
+answered after its document's 2 s wait was written in the next document as if current, which a
+drain check could take for an empty backlog; it's dropped now, and while a read is unanswered no
+other is started and those documents carry `null`. `in_flight` stays right after a handler panics,
+where it stayed raised for good. A bulk task its handler gives back, abandoned at a stop or on a
+lost lease, or whose lease is found lost by the time its handler returns (the worker asks once,
+then), is counted in the new `released`, in the
+heartbeat, in `Stats` and in the stats file's `bulk`, not in `done` and `failed`; a task whose
+handler is still running when `--shutdown-grace` ends is still counted as answered, since the
+handler can't learn that the worker released it; a task whose
+handler panicked is counted answered and failed, as the worker answers it with `internal`. The
+events file no longer records a released task, and now records a panicked one, as failed. `info`'s `serve.result_fields` lists `http_status`, and `RESULT_FIELDS`
+with it, which changes that constant's array length. The log line at the start names the kind
+configured, where it named `hash` whatever `--kind` said.
+
+Fixed: inline base64 is measured exactly against the decoder's 64 MiB before it's decoded; padded
+base64 of exactly 64 MiB was refused as `too_large`. An EXIF orientation entry is read only as one
+SHORT, as the tag is defined; one of another count was read. An entry of another type or a count
+other than 1 is now no orientation: with `orientation: "apply"`, a file holding such an entry is
+hashed unrotated where 0.1.10 rotated it, so its hash under `apply` can differ from 0.1.10's; with
+the default `ignore` nothing changes. No definition changed. `distance` takes `--max-line-bytes`,
+as `run` does, and holds no longer line; the library function `distances()` now refuses a line over
+the default limit, 8 MiB, as `invalid_request`, as the command does.
+
+Documentation: `limits.worker_peak_bytes` now counts the request's copies held beside its decoded
+bytes: two lines on the command line, the line and the base64 string read from it, and in a build
+with `serve` two task entries of up to 64 MiB, the stream entry and the task's copy of it. The
+figure rises by 8 MiB, or by 120 MiB in a `serve` build. The timing fields say what they time:
+from the moment the request was read, so neither parsing its line nor decoding inline base64. The
+median and 95th percentile are within 10% from 0.01 ms to 10 minutes, and outside that a bound.
+New in the library: `Finished::load_with_limit`, `Finished::failed`, `RESULT_LINE_MARGIN`,
+`distances_with_limit`, `run_notifying`, which reports such a stop before it waits for its input,
+and the errors `NotResumable`, `ResumeMismatch` and `ResumeInProgress`.
+Built with `legit-hashes` 0.2.5, so `runner.hashes` reads `0.2.5`, and `legit-streams` 0.1.5; no
+hash changed. The format stays `1`.
 
 ### 0.1.10
 

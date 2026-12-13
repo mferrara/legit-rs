@@ -18,7 +18,8 @@ cargo add legit-hashes
 ```
 
 Add `--features image` to hash PNG and JPEG files, `--features gif` to hash GIF files as well, and
-`--features serde` to serialize hashes and signatures.
+`--features serde` to serialize hashes and signatures. The crate decodes only the formats it names,
+whatever formats of the `image` crate another dependency turns on; any other file is an error.
 The crate needs Rust 1.99 or newer.
 
 ## Example
@@ -111,7 +112,7 @@ fn main() -> legit_hashes::Result<()> {
 | `pdq-v1` | 256 | Luma in `f32`; blur with two Jarosz box-filter passes and sample 64×64; take the 16×16 DCT frequencies past the DC term; a bit is set when its coefficient is above their median. Comes with a quality score. | Frequency (15, 15): bit `k` is `2^k` of a 256-bit number | Exchanging hashes with systems that use PDQ, such as Meta's ThreatExchange; finer matching than 64 bits | Meta's PDQ, as its C++ reference computes it |
 | `blockhash-v1` | 256 | Cut the image into 16×16 blocks, sharing edge pixels by area; a bit is set when the block's `R + G + B` sum is above the median of its band of four rows. Transparent pixels count as white. | Top-left block | Images with transparency; matching blockhash hashes from other tools | Yang, Gu and Niu's block mean value hash, as blockhash-python computes it |
 | `minhash-v1` | 128 values of 32 | A signature, not a bit hash. Hash each feature with SHA-1 and mix it with MurmurHash3's finalizer; for each of 128 fixed permutations `a × h + b mod 2^32`, keep the smallest value over the set. | Permutation 0's value | Near-duplicate and edited texts, short ones included; any set of features | Broder's MinHash, as datasketch 2.0.0 computes it by default (`affine32`) |
-| `minhash-legacy-v1` | 128 values of 32 | The same shape. Hash each feature with SHA-1; for each of 128 fixed permutations modulo `2^61 - 1`, keep the low 32 bits of the smallest value over the set. | Permutation 0's value | Agreeing with MinHash signatures datasketch made before 2.0.0 | Broder's MinHash, as datasketch computed it by default from 1.1.3 to 1.9.0 (`legacy`) |
+| `minhash-legacy-v1` | 128 values of 32 | The same shape. Hash each feature with SHA-1; for each of 128 fixed permutations modulo `2^61 - 1`, take the low 32 bits of each permuted value and keep the smallest over the set. | Permutation 0's value | Agreeing with MinHash signatures datasketch made before 2.0.0 | Broder's MinHash, as datasketch computed it by default from 1.1.3 to 1.9.0 (`legacy`) |
 
 The rustdoc of each function holds the full, normative definition. The v1 image hashes read 8-bit
 luma, converted from RGB with ITU-R 601-2 weights in the integer form Pillow uses, and reduce it
@@ -140,7 +141,7 @@ features as bytes, it gives the same 128 values as datasketch 2.0.0's default.
 
 `minhash-legacy-v1` is datasketch's `MinHash(num_perm=128, seed=1, scheme="legacy")`: the first
 four bytes of the feature's SHA-1, little-endian, then `((a × h + b) mod 2^64) mod (2^61 - 1)` for
-each permutation, low 32 bits kept. Given the same features as bytes, it gives the same 128 values
+each permutation, cut to its low 32 bits, and the smallest of those kept over the set. Given the same features as bytes, it gives the same 128 values
 as datasketch 2.0.0 with `scheme="legacy"`. That's the scheme datasketch used from 1.1.3, when it
 began drawing its permutations with NumPy, and its default until 2.0.0: datasketch 1.9.0's default
 gives the same values. Releases before 1.1.3 drew other permutations.
@@ -183,9 +184,11 @@ feature hash here, not a security measure.
   reads high. datasketch measures two disjoint sets of a billion features at about 0.23, nearly
   twice the 0.12 of its default. In a measurement made before this release, the excess first
   showed at 10 million features per set, and not at all at the sizes of texts.
-- The two never mix. A signature, its stored form and its band keys belong to one definition:
-  comparing or merging signatures of the two is an error, and keys of one never find the other's.
-  Keep one definition per column, or store the id with the signature.
+- The two never mix. A signature and its stored form belong to one definition: comparing or
+  merging signatures of the two is an error. Band keys carry no algorithm, so equal values under
+  the two definitions give equal keys, as every empty signature's are; keeping the definitions
+  apart is up to you. Keep one definition per column, or store the id with the signature and its
+  keys.
 
 For MinHash on text, start with character shingles of 5 (`minhash_v1_shingles(text, 5)`), and
 normalise the text in your application first if case, runs of whitespace or Unicode form shouldn't
@@ -234,8 +237,9 @@ one decoder; a build without a lock file takes the newest compatible one.
 
 ## Finding near matches
 
-To find stored hashes within distance `d` of a new one, split each hash into `d + 1` keys with
-`Hash::chunks`. Two hashes within distance `d` always share at least one key at the same position,
+To find stored hashes within distance `d` of a new one, split each hash into `max(d + 1, bits / 64)`
+keys with `Hash::chunks`: `d + 1` for a 64-bit hash, and at least 4 for a 256-bit one, since a key
+holds at most 64 bits. Two hashes within distance `d` always share at least one key at the same position,
 because `d` differing bits can touch at most `d` chunks. Store each key in an indexed integer
 column, select the rows that share any key with the query, then check the exact distance:
 
@@ -257,14 +261,14 @@ WHERE k0 = $1 OR k1 = $2 OR k2 = $3 OR k3 = $4 OR k4 = $5;
 Read each candidate back with `Hash::from_i64(Algorithm::PerceptualV1, phash)` and keep those whose
 `distance` is at most 4. `to_i64` is the same bit pattern as `to_u64`, read as a signed integer, so
 it fits a `BIGINT` column. This is multi-index hashing. Fewer, wider keys select fewer candidates,
-so use the smallest count the guarantee allows, `d + 1`; more keys find the same matches among
-more candidates.
+so use the smallest count the guarantee and the key width allow, `max(d + 1, bits / 64)`; more keys
+find the same matches among more candidates.
 
 A 256-bit hash has no integer form: store its 32 bytes (`as_bytes`) or its hex. Its keys can be
 4 to 256 a hash, each at most 64 bits. Within 15 bits, 16 keys of 16 bits work as above. Larger
 distances need more, narrower keys, and a key under about 16 bits matches a large share of any
 table: at Meta's suggested PDQ threshold of 31 bits, each of 32 keys of 8 bits matches about 1 row
-in 256, so a lookup reads about one row in seven of any table. That suits a table of thousands of
+in 256, so a lookup reads about one row in eight of any table. That suits a table of thousands of
 hashes; for millions, use an index built for Hamming search.
 
 ### Band keys for MinHash
@@ -283,7 +287,8 @@ CREATE INDEX message_bands_key ON message_bands (band_key);
 SELECT DISTINCT message_id FROM message_bands WHERE band_key IN ($1, $2, /* ... */ $32);
 ```
 
-Look candidates up by key, then rank them by the full `similarity` of their stored signatures. Two
+Look candidates up by key, then rank them by the full `similarity` of their stored signatures. Under
+the usual model of MinHash, in which each value comes from an independent random permutation, two
 texts with Jaccard similarity `s` share at least one key with probability `1 - (1 - s^r)^b` for `b`
 bands of `r` values:
 
@@ -296,11 +301,12 @@ bands of `r` values:
 The chance climbs most steeply around a similarity of `(1/b)^(1/r)`, where about two pairs in
 three share a key: 0.71 for 16 × 8, 0.42 for 32 × 4 and 0.13 for 64 × 2. Choose the bands that put
 it a little below the similarity you'll rank by; 64 bands match many unrelated pairs too, so they
-read many candidates. Both MinHash definitions make their keys the same way, but a key compares
-only with keys of one definition and one band count: keys made by `minhash-v1` with 32 bands
-compare only with keys made by `minhash-v1` with 32 bands, and nothing in a key says which made it.
-Every empty signature has the same keys, so leave empty ones (`Signature::is_empty`) out of the
-index.
+read many candidates. Both MinHash definitions make their keys the same way, from the band's
+index and values alone, so a key means something only beside keys of one definition and one band
+count, and nothing in a key says which made it: equal values under the two definitions give equal
+keys. Keeping definitions and band counts apart is up to you: one of each per column, or the
+algorithm's id and the band count stored beside the keys. Every empty signature has the same keys,
+so leave empty ones (`Signature::is_empty`) out of the index.
 
 ## Choosing a threshold
 
@@ -338,10 +344,11 @@ closest pair at 66. These are one collection's figures, not a rule: measure on y
 
 ## Limits
 
-- **Decoding.** The `image` feature decodes at most 16,384 pixels a side **and** at most 256 MiB
-  of pixels, which for an 8-bit RGB file is about 89 megapixels. A larger image is refused. To
-  hash one, decode it yourself and pass the RGB to `LumaBuf::from_rgb8_v1` or the luma to
-  `Luma::new`.
+- **Decoding.** The `image` feature decodes at most 16,384 pixels a side **and** gives the `image`
+  crate an allocation limit of 256 MiB, which the decoded pixels must fit in: for an 8-bit RGB
+  file, about 89 megapixels. A larger image is refused. The JPEG decoder's copy of its input and
+  this crate's own conversion buffers come on top of that limit. To hash a larger image, decode it
+  yourself and pass the RGB to `LumaBuf::from_rgb8_v1` or the luma to `Luma::new`.
 - **GIF.** Only with the `gif` feature, and only the first frame: an animation hashes as a viewer
   shows it before any time has passed, the first frame drawn on the logical screen, the rest of
   the screen transparent black, the file's background colour ignored. A GIF is held to the same
@@ -387,10 +394,12 @@ closest pair at 66. These are one collection's figures, not a rule: measure on y
   pass, from one DCT. This version computes only the hash of the image as given.
 - **PDQ on flat or symmetric images.** PDQ's coefficients are `f32` sums. Where symmetry makes a
   coefficient zero in exact arithmetic, rounding leaves it a tiny positive or negative value, and
-  its bit follows that residue. So a flat or symmetric image hashes to bits that mean nothing, with
-  a low quality. They are the reference's bits too, and the quality score is there to discard
-  them. A 64×64 image of one grey level is an example; an image under 5 pixels a side hashes to
-  all zeros, with quality 0, as in the reference.
+  its bit follows that residue. So a flat image hashes to bits that mean nothing, and so do the
+  bits a symmetric image's symmetry zeroes. They are the reference's bits too. The quality score
+  measures gradients, not symmetry: it is low for a flat or featureless image, and is there to
+  discard those, but a symmetric image with strong edges can score high, as a checkerboard scores
+  100. A 64×64 image of one gray level is an example of the first; an image under 5 pixels a side
+  hashes to all zeros, with quality 0, as in the reference.
 - **PDQ's reference depends on its build.** The C++ reference built where the compiler fuses a
   multiply and an add into one instruction, as GCC does for aarch64 and for x86-64 with FMA
   enabled, rounds differently and gives different bits on some images: 5 of the 48 reference
@@ -438,7 +447,7 @@ closest pair at 66. These are one collection's figures, not a rule: measure on y
 
 | Feature | Enables |
 |---|---|
-| `image` | `decode_luma_v1`, `decode_rgba_v1` and `Algorithm::hash_encoded`, which decode PNG and JPEG with the `image` crate. Files are limited to 64 MiB, and images to 16,384 pixels a side **and** to what the decoder can hold in 256 MiB, about 89 megapixels of 8-bit RGB; converting to RGB and luma, or to RGBA, adds at most about 1 GiB more, and hashing with PDQ about 2 GiB more. So a hostile file can't make it allocate without bound. |
+| `image` | `decode_luma_v1`, `decode_rgba_v1` and `Algorithm::hash_encoded`, which decode PNG and JPEG with the `image` crate. Files are limited to 64 MiB, and images to 16,384 pixels a side **and** to the allocation limit of 256 MiB this crate gives the `image` crate, about 89 megapixels of 8-bit RGB. The JPEG decoder's copy of its input and this crate's own conversion buffers come on top of that limit, as do the buffers a hash works in; each grows with the pixel count the limits bound, so a hostile file can't make it allocate without bound. |
 | `gif` | The same three functions read GIF files too, the first frame of an animation, with the `image` crate's `gif` decoder. Turns on `image`; off by default. A GIF is held to the same limits, counted from its structure before decoding (see "Limits"). |
 | `serde` | `Serialize` and `Deserialize` for `Hash`, `Algorithm`, `Signature` and `SignatureAlgorithm`, as their string forms. |
 
@@ -594,6 +603,44 @@ refused before decoding or decode within the limit, and, in a binary of its own 
 byte allocated, files whose screen is over the side limit carrying tens of megabytes of metadata,
 which must be refused before the decoder reads any of it. The first run checks that, without the
 feature, a GIF is the same error as before.
+
+## Changes in 0.2.5
+
+No hash output changes: every definition, freeze vector and stored form is as in 0.2.4.
+
+- The decoders hold to the formats the crate names. `decode_luma_v1`, `decode_rgba_v1` and
+  `Algorithm::hash_encoded` read the format from the file's first bytes and decode only PNG and
+  JPEG, and GIF with the `gif` feature, whatever formats of the `image` crate another dependency
+  turns on. Before, a format that another crate turned on in `image`, or GIF without this crate's
+  `gif` feature in a build where `image` had it, was decoded and hashed. Any other format is
+  `Error::Decode`, as before, and its message now names the format and the formats this build
+  decodes.
+- 32-bit targets: `RgbaBuf::from_rgb8` and `Algorithm::hash_luma` with `pdq-v1` or
+  `blockhash-v1` return `Error::DimensionTooLarge` when an image's four-bytes-a-pixel copy can't be
+  held in one buffer there, where they used to fail on allocation. New: `RgbaBuf::try_from_luma`
+  and `try_pdq_v1_luma` return that error too. `RgbaBuf::from_luma` and `pdq_v1_luma` keep their
+  signatures and results, and panic with a message in that case, as their rustdoc now says.
+  `shingles_v1` no longer keeps a buffer of the text's character boundaries, so a long text
+  costs no memory to split. On 64-bit targets nothing changes.
+- Documentation corrections:
+  - `minhash-legacy-v1` takes the low 32 bits of each permuted value, then keeps the smallest, as
+    datasketch does; the text said the low 32 bits of the smallest value.
+  - Band keys hash the band index and values only, so equal values under the two MinHash
+    definitions give equal keys; keeping definitions and band counts apart is the caller's job.
+    The text said one definition's keys never find the other's. The match probabilities hold under
+    the usual model of independent random permutations.
+  - Chunk keys: within distance `d`, split into `max(d + 1, bits / 64)` keys, at least 4 for a
+    256-bit hash; the text said `d + 1`.
+  - `blockhash-v1`: a flat image hashes to all zeros unless it's brighter than mid-gray only when
+    it is at least 16 pixels on each side.
+  - `pdq-v1`: the quality score is low for flat or featureless images; a symmetric image with
+    strong edges can score high.
+  - `Luma::downscale_v1` is the filter of the three 64-bit image hashes, not of every image hash;
+    `Algorithm::hash_encoded` takes GIF too with the `gif` feature.
+  - The 256 MiB figure is the allocation limit this crate gives the `image` crate; the JPEG
+    decoder's copy of its input and this crate's own conversion buffers come on top.
+  - Finding near matches: a lookup with 32 keys of 8 bits, each matching about 1 row in 256,
+    reads about one row in eight of a table, `1 - (255/256)^32`; the text said one row in seven.
 
 ## Changes in 0.2.4
 

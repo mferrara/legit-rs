@@ -194,7 +194,7 @@ fn files_that_dont_decode_are_errors() {
     let file = png(8, 8, &[0; 64 * 3], ExtendedColorType::Rgb8);
     assert!(matches!(decode_luma_v1(&file[..file.len() / 2]), Err(Error::Decode(_))));
 
-    // GIF isn't a format the crate decodes...
+    // A GIF with no image in it is an error, with the `gif` feature or without it...
     assert!(matches!(
         decode_luma_v1(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"),
         Err(Error::Decode(_))
@@ -206,16 +206,67 @@ fn files_that_dont_decode_are_errors() {
     );
 }
 
-/// Without the `gif` feature a GIF is refused as in every release before it, word for word.
+/// The formats the build decodes, as the refusal names them.
+#[cfg(not(feature = "gif"))]
+const DECODED: &str = "PNG and JPEG";
+#[cfg(feature = "gif")]
+const DECODED: &str = "PNG, JPEG and GIF";
+
+/// Without the `gif` feature a GIF is refused, though the test build's `image` decodes it.
 #[cfg(not(feature = "gif"))]
 #[test]
-fn without_the_gif_feature_a_gif_is_the_error_it_always_was() {
+fn without_the_gif_feature_a_gif_is_refused_though_image_could_decode_it() {
     // A whole, valid 4 × 4 GIF of black pixels, which the `gif` feature decodes...
     let gif = b"GIF89a\x04\0\x04\0\x80\0\0\0\0\0\xFF\xFF\xFF,\0\0\0\0\x04\0\x04\0\0\x02\x0D\x04\x41\x10\x04\x41\x10\x04\x41\x10\x04\x41\x10\x05\0;";
-    let refused = Error::Decode("The image format Gif is not supported".to_owned());
+    // ...and that `image` decodes here, since the dev-dependency turns its `gif` feature on.
+    assert!(
+        image::load_from_memory(gif).is_ok(),
+        "the test build's `image` decodes GIF"
+    );
+    let refused = Error::Decode(format!("the file's format is `Gif`; this build decodes {DECODED}"));
     assert_eq!(decode_rgba_v1(gif), Err(refused.clone()));
     assert_eq!(decode_luma_v1(gif), Err(refused.clone()));
-    assert_eq!(Algorithm::PdqV1.hash_encoded(gif), Err(refused));
+    for algorithm in IMAGE_ALGORITHMS {
+        assert_eq!(algorithm.hash_encoded(gif), Err(refused.clone()), "{algorithm}");
+    }
+}
+
+/// A format the `image` crate decodes in this build, because another dependency turned it on,
+/// isn't one this crate names, so it is refused before any decoder reads it.
+#[test]
+fn a_format_image_decodes_but_the_crate_does_not_name_is_refused() {
+    let mut bmp = Vec::new();
+    image::codecs::bmp::BmpEncoder::new(&mut bmp)
+        .write_image(
+            &[255, 0, 0, 0, 255, 0, 0, 0, 255, 9, 9, 9],
+            2,
+            2,
+            ExtendedColorType::Rgb8,
+        )
+        .expect("the test image encodes");
+    assert!(
+        image::load_from_memory(&bmp).is_ok(),
+        "the test build's `image` decodes BMP"
+    );
+
+    let refused = Error::Decode(format!("the file's format is `Bmp`; this build decodes {DECODED}"));
+    assert_eq!(decode_luma_v1(&bmp), Err(refused.clone()));
+    assert_eq!(decode_rgba_v1(&bmp), Err(refused.clone()));
+    for algorithm in IMAGE_ALGORITHMS {
+        assert_eq!(algorithm.hash_encoded(&bmp), Err(refused.clone()), "{algorithm}");
+    }
+    assert_eq!(
+        refused.to_string(),
+        format!("couldn't decode the image: the file's format is `Bmp`; this build decodes {DECODED}")
+    );
+
+    // Bytes in no format `image` knows name none...
+    assert_eq!(
+        decode_luma_v1(b"not an image"),
+        Err(Error::Decode(format!(
+            "the file's format isn't recognized; this build decodes {DECODED}"
+        )))
+    );
 }
 
 #[test]

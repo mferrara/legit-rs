@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::CURRENT;
 use super::error::{CONFLICT_IDS, ErrorType, ServiceError};
 use super::limits::Limits;
 use super::log::{
@@ -18,6 +17,7 @@ use super::log::{
 use super::memory::available_memory;
 use super::request::{ChangeRecords, ChangeRequest, is_valid_name, unknown};
 use super::set::{Overlay, SearchSet, Sets, collapse};
+use super::{CURRENT, CURRENT_SHA256};
 use crate::error::Error;
 use crate::neighbours::NeighbourTable;
 use crate::planned::Planned;
@@ -26,6 +26,10 @@ use crate::value::Value;
 
 /// The longest `CURRENT` file read, in bytes.
 const CURRENT_MAX_BYTES: u64 = 256;
+
+/// The longest `CURRENT.sha256` file read, in bytes: a SHA-256, two spaces, a snapshot name and
+/// `/MANIFEST.json`, and a line end.
+const CURRENT_SUM_MAX_BYTES: u64 = 512;
 
 /// The longest snapshot directory name `CURRENT` may give.
 const SNAPSHOT_NAME_MAX: usize = 128;
@@ -151,9 +155,12 @@ pub struct LoadConfig {
     /// Whether this catalog writes the change logs, holding each index's lock, as `serve` does;
     /// otherwise it only reads them, as `query` and `stats` do. Off by default.
     pub write_changes: bool,
-    /// How long after it was applied a change task is still recognised as a repeat once a snapshot
-    /// has covered its changes and the log has dropped them: 1 hour by default. While its changes
-    /// are in the log it is recognised whatever this is.
+    /// How long a change task is still recognized as a repeat once a snapshot that covers it has
+    /// been swapped in and the log has dropped its changes, counted from that swap by this process:
+    /// 1 hour by default. A task is forgotten only at a later swap, at least this long after. While
+    /// its changes are in the log it is recognized whatever this is. So the tasks remembered without
+    /// their changes are about those between two covering swaps, or this long's, whichever is
+    /// longer, each a record in the log that counts toward [`Limits::max_log_bytes`].
     pub repeat_window: Duration,
     /// The largest change log read, in bytes, when an index opens and at each swap: a longer one
     /// refuses the index (`too_large`) without being read into memory. By default the default
@@ -284,14 +291,29 @@ pub enum Event {
         /// What failed.
         reason: String,
     },
+    /// A snapshot was served, and the change log wasn't shortened on its strength, because the
+    /// snapshot's files or the set directory couldn't be made durable. The log keeps every change;
+    /// the next snapshot swapped in that can be made durable shortens it. Until one does, the log
+    /// only grows, and changes are refused once it reaches its bound. `stats` gives the last one
+    /// in `changes.log.not_shortened`.
+    NotShortened {
+        /// The index.
+        set: String,
+        /// The snapshot directory's name.
+        snapshot: String,
+        /// What failed: the path under the set directory that couldn't be synced (`.` for the set
+        /// directory itself), and the operating system's error.
+        reason: String,
+    },
     /// A snapshot failed to load; what is served stays.
     Failed {
         /// `index` or `index.subset`.
         set: String,
         /// The snapshot directory's name.
         snapshot: String,
-        /// The failure's code: `manifest`, `checksum`, `ids`, `io`, `memory`, `width`, or for an
-        /// index that takes changes, `covers_seq` or `log`.
+        /// The failure's code: `manifest`, `checksum` (a part's, or the manifest's against
+        /// `CURRENT.sha256`), `ids`, `io`, `memory`, `width`, or for an index that takes changes,
+        /// `covers_seq` or `log`.
         code: &'static str,
         /// The failure in full, with the file at fault, and no record id or value in it.
         reason: String,
@@ -323,6 +345,11 @@ pub(crate) struct Generation {
     /// The changes replayed over the snapshot when it loaded, and the milliseconds it took.
     pub(crate) replayed: usize,
     pub(crate) replay_ms: u64,
+    /// The part files its manifest lists, made durable before the change log is shortened on its
+    /// strength.
+    pub(crate) parts: Arc<[String]>,
+    /// Whether `CURRENT.sha256` gave its manifest's SHA-256, checked as it loaded.
+    pub(crate) summed: bool,
     /// Measured over the snapshot alone, so shared by the generations a change makes of it.
     pub(crate) neighbours: Arc<OnceLock<Neighbours>>,
 }
@@ -341,6 +368,8 @@ impl Generation {
             table_budget: self.table_budget,
             replayed: self.replayed,
             replay_ms: self.replay_ms,
+            parts: Arc::clone(&self.parts),
+            summed: self.summed,
             neighbours: Arc::clone(&self.neighbours),
         }
     }
@@ -423,13 +452,19 @@ pub(crate) struct Changes {
     broken: Option<Broken>,
     /// What opening the log found, told at the first refresh.
     events: Vec<Event>,
+    /// When a swap by this process first found each remembered task covered, by `task_id`: its
+    /// repeat window counts from then. A task covered before the program started counts from the
+    /// first swap after it did.
+    covered_at: HashMap<String, Instant>,
 }
 
 impl Changes {
     fn adopt(&mut self, parsed: &Parsed) {
-        self.tasks = log::remembered(parsed);
+        log::remember(&mut self.tasks, parsed);
         self.summary = LogSummary::of(parsed);
         self.width = parsed.header.as_ref().map(|header| header.width);
+        let tasks = &self.tasks;
+        self.covered_at.retain(|task_id, _| tasks.contains_key(task_id));
     }
 }
 
@@ -467,6 +502,17 @@ struct State {
     writer: Option<Writer>,
     /// The change tasks remembered, so a repeat is answered from the log.
     remembered: usize,
+    /// The snapshot the last covering swap couldn't shorten the log on, and why
+    /// ([`Event::NotShortened`]); `None` once a swap shortened it or found nothing to drop.
+    not_shortened: Option<NotShortened>,
+}
+
+/// A snapshot served that the change log wasn't shortened on: its name, and the reason as
+/// [`Event::NotShortened`] gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NotShortened {
+    pub(crate) snapshot: String,
+    pub(crate) reason: String,
 }
 
 /// One index or subset.
@@ -493,6 +539,7 @@ pub(crate) struct View {
     pub(crate) log: Option<LogSummary>,
     pub(crate) writer: Option<Writer>,
     pub(crate) remembered: usize,
+    pub(crate) not_shortened: Option<NotShortened>,
 }
 
 impl Slot {
@@ -555,6 +602,7 @@ impl Slot {
             log: state.log,
             writer: state.writer,
             remembered: state.remembered,
+            not_shortened: state.not_shortened.clone(),
         }
     }
 
@@ -698,6 +746,7 @@ impl Catalog {
                     width: None,
                     broken: None,
                     events: Vec::new(),
+                    covered_at: HashMap::new(),
                 };
                 let state = slot.state.get_mut().unwrap_or_else(PoisonError::into_inner);
                 match parsed {
@@ -829,6 +878,10 @@ impl Catalog {
     /// of each snapshot served that has none yet: [`load_changed`](Self::load_changed), then
     /// [`measure_neighbours`](Self::measure_neighbours), telling `observe` what happens as it
     /// happens.
+    ///
+    /// `observe` is called while an index's change log is held, so it must not call back into a
+    /// [`Service`](super::Service) over this catalog to apply a change: that call would wait for
+    /// the log forever. It may log, count and search.
     pub fn refresh(&self, observe: &mut dyn FnMut(&Event)) {
         self.fault("refresh");
         self.load_changed(observe);
@@ -836,7 +889,17 @@ impl Catalog {
     }
 
     /// Read every `CURRENT` and load each snapshot that changed, one at a time, indexes before
-    /// their subsets, telling `observe` what happens as it happens.
+    /// their subsets, telling `observe` what happens as it happens. `observe` must not apply a
+    /// change, as [`refresh`](Self::refresh) says.
+    ///
+    /// When `CURRENT.sha256` beside `CURRENT` gives the SHA-256 of the manifest of the snapshot
+    /// `CURRENT` names, the manifest read must have it, or the snapshot fails to load
+    /// (`checksum`); one naming another snapshot is ignored.
+    ///
+    /// For an index whose change log this catalog writes, the log is shortened only after the
+    /// snapshot swapped in is durable: its parts, its manifest, its directory, `CURRENT` (and
+    /// `CURRENT.sha256` when it was checked) and the set directory are synced first. When a sync
+    /// fails, the log is left as it is ([`Event::NotShortened`]).
     ///
     /// A new snapshot loads beside the one served, which goes on answering; once it has loaded
     /// and every checksum matched, it is swapped in, and the old one is freed when the last search
@@ -917,8 +980,22 @@ impl Catalog {
 
     fn load(&self, slot: &Slot, name: &str, parent_width: Option<u32>, observe: &mut dyn FnMut(&Event)) {
         let dir = slot.dir.join(name);
+        // The manifest's SHA-256, when `CURRENT.sha256` gives it for this snapshot...
+        let summed = read_current_sum(&slot.dir).map(|sum| sum.filter(|(named, _)| named == name).map(|(_, hex)| hex));
         // The manifest is opened and read once; its width and size come from those bytes...
-        let loaded = open_manifest(&dir).and_then(|(path, manifest)| {
+        let loaded = summed.and_then(|summed| {
+            let (path, manifest, digest) = open_manifest(&dir)?;
+            if let Some(expected) = &summed
+                && *expected != digest
+            {
+                return Err((
+                    "checksum",
+                    format!(
+                        "snapshot file `{}`: its SHA-256 isn't the one `{CURRENT_SHA256}` records",
+                        shown(&dir, &path)
+                    ),
+                ));
+            }
             let (width, bytes) = (manifest.width, manifest.part_bytes());
             let held = slot.width();
             if let Some(served) = parent_width.filter(|&served| served != width) {
@@ -962,11 +1039,15 @@ impl Catalog {
                 snapshot: name.to_owned(),
                 bytes,
             });
-            if width == 64 {
+            let built = if width == 64 {
                 self.build::<u64>(&dir, name, &manifest, &loading.read, Sets::W64)
             } else {
                 self.build::<[u64; 4]>(&dir, name, &manifest, &loading.read, Sets::W256)
-            }
+            };
+            built.map(|generation| Generation {
+                summed: summed.is_some(),
+                ..generation
+            })
         });
         // A change is applied, or a new snapshot replayed and swapped in, one at a time: a change
         // logged while the snapshot loaded is replayed over it...
@@ -993,6 +1074,11 @@ impl Catalog {
                 let generation = Arc::new(generation);
                 let replaced = state.current.replace(Arc::clone(&generation));
                 state.failed = None;
+                // `stats` gives the log as the replay read it, the position it serves at...
+                if let Some(changes) = changes.as_deref() {
+                    state.log = Some(changes.summary);
+                    state.remembered = changes.tasks.len();
+                }
                 drop(state);
                 observe(&Event::Loaded {
                     set: slot.label(),
@@ -1012,7 +1098,7 @@ impl Catalog {
                 if let (Some(changes), Some(parsed), Some(covers)) =
                     (changes.as_deref_mut(), parsed, generation.covers_seq)
                 {
-                    self.shorten(slot, changes, &parsed, covers, observe);
+                    self.shorten(slot, changes, &parsed, covers, &generation, observe);
                 }
             }
             Err((code, reason)) => {
@@ -1034,32 +1120,80 @@ impl Catalog {
         }
     }
 
-    /// Drop from `slot`'s log what a snapshot covering every change to `covers` makes needless,
-    /// when it is written by this process and there is something to drop: the entries of every
-    /// covered task, and the records of covered tasks applied before the repeat window.
+    /// Drop from `slot`'s log what `generation`, a snapshot covering every change to `covers` just
+    /// swapped in, makes needless, when the log is written by this process and there is something
+    /// to drop: the entries of every covered task, and the records of covered tasks whose repeat
+    /// window has passed since a swap first found them covered. The snapshot is made durable first.
     fn shorten(
         &self,
         slot: &Slot,
         changes: &mut Changes,
         parsed: &Parsed,
         covers: u64,
+        generation: &Generation,
         observe: &mut dyn FnMut(&Event),
     ) {
+        if changes.file.is_none() || changes.broken.is_some() {
+            return;
+        }
+        // Each task this swap finds covered is stamped, once: its window counts from the first...
+        let now = Instant::now();
+        let covered = |record: &TaskRecord| record.last_seq().is_none_or(|last| last <= covers);
+        // ...and a `task_id` is copied only for a task not stamped yet, not at every swap.
+        for (record, _) in parsed.tasks.iter().filter(|(record, _)| covered(record)) {
+            if !changes.covered_at.contains_key(&record.task_id) {
+                changes.covered_at.insert(record.task_id.clone(), now);
+            }
+        }
+        let window = self.config.repeat_window;
+        let covered_at = &changes.covered_at;
+        let forget = |record: &TaskRecord| {
+            covered_at
+                .get(&record.task_id)
+                .is_some_and(|at| now.saturating_duration_since(*at) >= window)
+        };
+        let needless = parsed
+            .tasks
+            .iter()
+            .any(|(record, _)| covered(record) && (record.entries > 0 || forget(record)));
+        if !needless && covers <= parsed.base_seq() {
+            slot.state().not_shortened = None;
+            return;
+        }
+        // Nothing is dropped on the strength of a snapshot that a power loss could take back...
+        let durable = durable_paths(&slot.dir, &generation.snapshot, &generation.parts, generation.summed);
         let Some(file) = changes.file.as_mut() else {
             return;
         };
-        if changes.broken.is_some() {
+        if let Err((path, error)) = durable
+            .iter()
+            .try_for_each(|path| file.sync_path(path).map_err(|error| (path, error)))
+        {
+            // The path under the set directory, `.` for the set directory itself, and the error:
+            // what `stats` gives too...
+            let under = path.strip_prefix(&slot.dir).unwrap_or(path);
+            let under = if under.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                under
+            };
+            let not_shortened = NotShortened {
+                snapshot: generation.snapshot.clone(),
+                reason: format!(
+                    "`{}` in the set directory couldn't be made durable: {error}",
+                    under.display()
+                ),
+            };
+            slot.state().not_shortened = Some(not_shortened.clone());
+            observe(&Event::NotShortened {
+                set: slot.label(),
+                snapshot: not_shortened.snapshot,
+                reason: not_shortened.reason,
+            });
             return;
         }
-        let keep_since = unix_millis().saturating_sub(millis(self.config.repeat_window));
-        let needless = parsed.tasks.iter().any(|(record, _)| {
-            record.last_seq().is_none_or(|last| last <= covers)
-                && (record.entries > 0 || record.applied_at < keep_since)
-        });
-        if !needless && covers <= parsed.base_seq() {
-            return;
-        }
-        match file.shorten(parsed, covers, keep_since) {
+        slot.state().not_shortened = None;
+        match file.shorten(parsed, covers, &forget) {
             Ok(shortened) => {
                 changes.adopt(&shortened);
                 slot.mirror(changes);
@@ -1294,6 +1428,8 @@ impl Catalog {
             table_budget,
             replayed: 0,
             replay_ms: 0,
+            parts: manifest.parts.iter().map(|part| part.file.clone()).collect(),
+            summed: false,
             neighbours: Arc::new(OnceLock::new()),
         })
     }
@@ -1713,7 +1849,7 @@ fn read_current(dir: &Path) -> Result<Option<String>, String> {
 }
 
 /// Whether `name` can be a snapshot directory's name: one path component, of a plain character set.
-fn is_snapshot_name(name: &str) -> bool {
+pub(crate) fn is_snapshot_name(name: &str) -> bool {
     (1..=SNAPSHOT_NAME_MAX).contains(&name.len())
         && !name.starts_with('.')
         && name
@@ -1722,18 +1858,88 @@ fn is_snapshot_name(name: &str) -> bool {
 }
 
 /// Read the manifest of the snapshot in `dir`, opened and read once within its cap, a file and not
-/// a symbolic link, of the width 64 or 256: its path and it, which the load then checks and reads
-/// the parts of. Its width and the bytes of its parts come from these bytes, read before anything
-/// is reserved.
-fn open_manifest(dir: &Path) -> Result<(PathBuf, Manifest), Failure> {
-    let (path, manifest) = snapshot::read_manifest(dir).map_err(|error| failure(&error, dir))?;
+/// a symbolic link, of the width 64 or 256: its path, it, and the SHA-256 of its bytes, which the
+/// load then checks and reads the parts of. Its width and the bytes of its parts come from these
+/// bytes, read before anything is reserved.
+fn open_manifest(dir: &Path) -> Result<(PathBuf, Manifest, String), Failure> {
+    let (path, manifest, digest) = snapshot::read_manifest_summed(dir).map_err(|error| failure(&error, dir))?;
     if !matches!(manifest.width, 64 | 256) {
         return Err((
             "manifest",
             format!("snapshot file `{}`: gives no width of 64 or 256", shown(dir, &path)),
         ));
     }
-    Ok((path, manifest))
+    Ok((path, manifest, digest))
+}
+
+/// What `CURRENT.sha256` in the set directory `dir` gives: the snapshot it names and the SHA-256,
+/// lower-case, of that snapshot's manifest; `None` when there is no such file. It is one line as
+/// `sha256sum` prints it in `dir`: 64 hex digits, two spaces (or a space and `*`), then
+/// `<snapshot>/MANIFEST.json`. Opened once, as `CURRENT` is: a symbolic link, anything but a file,
+/// a longer file or another line refuses the load (`checksum`), quoting nothing of the file.
+fn read_current_sum(dir: &Path) -> Result<Option<(String, String)>, Failure> {
+    let path = dir.join(CURRENT_SHA256);
+    let refused = |why: &str| ("checksum", format!("`{CURRENT_SHA256}` in `{}` {why}", dir.display()));
+    let (file, metadata) = match snapshot::open_file(&path) {
+        Ok(opened) => opened,
+        Err(Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(Error::Io { source, .. }) => return Err(refused(&format!("can't be read: {source}"))),
+        Err(Error::Snapshot { reason, .. }) => {
+            return Err(refused(match Fault::of(&reason) {
+                Some(Fault::Link) => "is a symbolic link; it must be a file",
+                Some(Fault::NotFile) => "isn't a file",
+                _ => "changed while it was opened",
+            }));
+        }
+        Err(error) => return Err(refused(&format!("can't be read: {error}"))),
+    };
+    let malformed = || {
+        refused(
+            "isn't one line of a SHA-256 in hex, two spaces and `<snapshot>/MANIFEST.json`, as `sha256sum` prints it \
+             in the set directory",
+        )
+    };
+    if metadata.len() > CURRENT_SUM_MAX_BYTES {
+        return Err(malformed());
+    }
+    let mut bytes = Vec::new();
+    file.take(CURRENT_SUM_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| refused(&format!("can't be read: {error}")))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| malformed())?;
+    parse_current_sum(text).map(Some).ok_or_else(malformed)
+}
+
+/// The snapshot name and lower-case SHA-256 of one `sha256sum` line, `<hex>  <name>/MANIFEST.json`
+/// (or with ` *` for the two spaces), ending in a line end or not; `None` for anything else.
+fn parse_current_sum(text: &str) -> Option<(String, String)> {
+    let line = text
+        .strip_suffix('\n')
+        .map_or(text, |line| line.strip_suffix('\r').unwrap_or(line));
+    let (hex, rest) = line.split_at_checked(64)?;
+    let rest = rest.strip_prefix("  ").or_else(|| rest.strip_prefix(" *"))?;
+    let name = rest.strip_suffix(&format!("/{}", snapshot::MANIFEST))?;
+    (hex.bytes().all(|byte| byte.is_ascii_hexdigit()) && is_snapshot_name(name))
+        .then(|| (name.to_owned(), hex.to_ascii_lowercase()))
+}
+
+/// The files and directories to make durable, in order, before a change log is shortened on the
+/// strength of the snapshot `snapshot` of the set directory `set`, whose manifest lists `parts`:
+/// each part, the manifest, the snapshot's directory (which holds their names), `CURRENT` and,
+/// when it was checked, `CURRENT.sha256`, then the set directory (which holds their names and the
+/// snapshot's). Every one is synced, whoever wrote it, so no shortening rests on an exporter's or a
+/// copier's syncs alone.
+pub(crate) fn durable_paths(set: &Path, snapshot: &str, parts: &[String], summed: bool) -> Vec<PathBuf> {
+    let dir = set.join(snapshot);
+    let mut paths: Vec<PathBuf> = parts.iter().map(|part| dir.join(part)).collect();
+    paths.push(dir.join(snapshot::MANIFEST));
+    paths.push(dir);
+    paths.push(set.join(CURRENT));
+    if summed {
+        paths.push(set.join(CURRENT_SHA256));
+    }
+    paths.push(set.to_owned());
+    paths
 }
 
 /// What `verify` found in a sound snapshot.
@@ -1986,6 +2192,239 @@ mod tests {
             "a refused task builds no level"
         );
         assert_eq!(disk.state().visible.as_ref().map(Vec::len), Some(held as usize));
+    }
+
+    /// Write `s1` in `dir`, covering the log to `covers`, name it in `CURRENT`, and swap it in:
+    /// what the swap told.
+    fn swap_in_covering(dir: &SetDir, service: &Service, covers: u64) -> Vec<Event> {
+        let records = Records::from_records([(1u64, 0xffu64), (2, 0xf0), (7, 0x0f)]).expect("ids rise");
+        snapshot::write_covering(&dir.0.join("s1"), &records, 2, Some(covers)).expect("written");
+        fs::write(dir.0.join(CURRENT), "s1\n").expect("written");
+        let mut events = Vec::new();
+        service.catalog().refresh(&mut |event| events.push(event.clone()));
+        events
+    }
+
+    #[test]
+    fn a_snapshot_and_its_name_are_synced_before_the_log_is_shortened_on_its_strength() {
+        let dir = SetDir::new("durable");
+        let disk = MemDisk::default();
+        let service = open(&dir, &disk, Limits::default());
+        replace(&service, "t1", 7, 0x0f).expect("applied");
+        disk.state().calls.clear();
+        let events = swap_in_covering(&dir, &service, 1);
+        assert!(
+            events.iter().any(|event| matches!(event, Event::LogShortened { .. })),
+            "{events:?}"
+        );
+        // The parts, the manifest, the snapshot's directory, `CURRENT` and the set directory, in
+        // that order, and all of them before the shortened log replaces the old...
+        let snapshot = dir.0.join("s1");
+        assert_eq!(
+            disk.state().synced,
+            [
+                snapshot.join("part-00000.bin"),
+                snapshot.join("part-00001.bin"),
+                snapshot.join(snapshot::MANIFEST),
+                snapshot.clone(),
+                dir.0.join(CURRENT),
+                dir.0.clone(),
+            ]
+        );
+        let calls = disk.state().calls.clone();
+        let replaced = calls.iter().position(|call| *call == "replace").expect("shortened");
+        let syncs: Vec<usize> = (0..calls.len()).filter(|&at| calls[at] == "sync_path").collect();
+        assert_eq!(syncs.len(), 6, "{calls:?}");
+        assert!(syncs.iter().all(|&at| at < replaced), "{calls:?}");
+        // ...and with `CURRENT.sha256` checked, it is synced too, before the set directory.
+        assert_eq!(
+            durable_paths(&dir.0, "s1", &["p".to_owned()], true)[3..],
+            [dir.0.join(CURRENT), dir.0.join(CURRENT_SHA256), dir.0.clone()]
+        );
+    }
+
+    #[test]
+    fn a_snapshot_that_cannot_be_made_durable_is_served_and_the_log_kept_whole() {
+        let dir = SetDir::new("unsynced");
+        let disk = MemDisk::default();
+        let service = open(&dir, &disk, Limits::default());
+        replace(&service, "t1", 7, 0x0f).expect("applied");
+        let held = disk.state().durable.clone();
+        disk.state().calls.clear();
+        disk.state().fail_sync_path = true;
+        let events = swap_in_covering(&dir, &service, 1);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::NotShortened { snapshot, .. } if snapshot == "s1")),
+            "{events:?}"
+        );
+        assert!(!events.iter().any(|event| matches!(event, Event::LogShortened { .. })));
+        assert!(!disk.state().calls.contains(&"replace"));
+        assert_eq!(disk.state().durable, held, "the log is as it was");
+        // The snapshot is served, the writer goes on, `stats` says which snapshot didn't shorten
+        // the log and why, and the next swap shortens the log...
+        let served = stats(&service);
+        assert_eq!(
+            (&served["snapshot"]["name"], &served["changes"]["writer"]),
+            (&json("s1"), &json("ok"))
+        );
+        assert_eq!(served["changes"]["log"]["entries"], 1);
+        let not_shortened = &served["changes"]["log"]["not_shortened"];
+        assert_eq!(not_shortened["snapshot"], "s1");
+        assert_eq!(
+            not_shortened["reason"],
+            "`s1/part-00000.bin` in the set directory couldn't be made durable: injected: a snapshot's sync fails"
+        );
+        assert_eq!(replace(&service, "t2", 8, 0x02).expect("applied")["seq"], 2);
+        disk.state().fail_sync_path = false;
+        let records = Records::from_records([(1u64, 0xffu64), (7, 0x0f), (8, 0x02)]).expect("ids rise");
+        snapshot::write_covering(&dir.0.join("s2"), &records, 10, Some(2)).expect("written");
+        fs::write(dir.0.join(CURRENT), "s2\n").expect("written");
+        service.catalog().refresh(&mut |_| {});
+        assert_eq!(stats(&service)["changes"]["log"]["entries"], 0);
+        assert!(stats(&service)["changes"]["log"].get("not_shortened").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_snapshot_directory_the_worker_cannot_read_leaves_the_log_whole_and_stats_says_so() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let dir = SetDir::new("unreadable");
+        // Root reads a directory whatever its mode, so only another user can see the refusal...
+        if fs::metadata(&dir.0).expect("the set directory").uid() == 0 {
+            eprintln!("skipped: this test runs as root, which reads any directory; run it as another user");
+            return;
+        }
+        let state = dir.0.with_extension("state");
+        let _ = fs::remove_dir_all(&state);
+        let config = LoadConfig {
+            neighbours: false,
+            threads: 1,
+            state_dir: Some(state.clone()),
+            write_changes: true,
+            ..LoadConfig::default()
+        };
+        let catalog = Catalog::new(vec![SetSpec::index("m", &dir.0)], config).expect("opens");
+        catalog.refresh(&mut |_| {});
+        let service = Service::new(Arc::new(catalog), Limits::default(), 1);
+        replace(&service, "t1", 7, 0x0f).expect("applied");
+        let log = state.join("m").join(log::LOG_FILE);
+        let held = fs::read(&log).expect("the log");
+        // A snapshot whose directory its owner may search but not read, as a directory of another
+        // owner's with mode 0711 is to the worker: it loads, by its files' names, and isn't synced.
+        let records = Records::from_records([(1u64, 0xffu64), (2, 0xf0), (7, 0x0f)]).expect("ids rise");
+        let s1 = dir.0.join("s1");
+        snapshot::write_covering(&s1, &records, 2, Some(1)).expect("written");
+        fs::set_permissions(&s1, fs::Permissions::from_mode(0o100)).expect("search only");
+        fs::write(dir.0.join(CURRENT), "s1\n").expect("written");
+        let mut events = Vec::new();
+        service.catalog().refresh(&mut |event| events.push(event.clone()));
+        fs::set_permissions(&s1, fs::Permissions::from_mode(0o755)).expect("readable again");
+        let reason = events
+            .iter()
+            .find_map(|event| match event {
+                Event::NotShortened { snapshot, reason, .. } if snapshot == "s1" => Some(reason.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("not shortened: {events:?}"));
+        assert!(
+            reason.starts_with("`s1` in the set directory couldn't be made durable: "),
+            "{reason}"
+        );
+        assert_eq!(fs::read(&log).expect("the log"), held, "the log is whole");
+        let served = stats(&service);
+        assert_eq!(served["snapshot"]["name"], "s1");
+        assert_eq!(
+            (
+                &served["changes"]["log"]["not_shortened"]["snapshot"],
+                &served["changes"]["log"]["not_shortened"]["reason"]
+            ),
+            (&json("s1"), &json(&reason))
+        );
+        // Readable again, the next swap shortens the log, and `stats` says nothing more of it.
+        snapshot::write_covering(&dir.0.join("s2"), &records, 2, Some(1)).expect("written");
+        fs::write(dir.0.join(CURRENT), "s2\n").expect("written");
+        service.catalog().refresh(&mut |_| {});
+        let served = stats(&service);
+        assert_eq!(served["changes"]["log"]["entries"], 0);
+        assert!(served["changes"]["log"].get("not_shortened").is_none());
+        drop(service);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn current_sha256_refuses_a_manifest_that_is_not_the_one_it_names() {
+        let dir = SetDir::new("summed");
+        let catalog = || {
+            let config = LoadConfig {
+                neighbours: false,
+                threads: 1,
+                ..LoadConfig::default()
+            };
+            let catalog = Catalog::new(vec![SetSpec::index("m", &dir.0)], config).expect("opens");
+            let mut events = Vec::new();
+            catalog.refresh(&mut |event| events.push(event.clone()));
+            (catalog, events)
+        };
+        let manifest = fs::read(dir.0.join("s0").join(snapshot::MANIFEST)).expect("the manifest");
+        let sum = snapshot::sha256_hex(&manifest);
+        let failed = |events: &[Event]| {
+            events.iter().find_map(|event| match event {
+                Event::Failed { code, reason, .. } => Some((*code, reason.clone())),
+                _ => None,
+            })
+        };
+        // Its own manifest's sum: served, and the sum synced before a shortening...
+        fs::write(dir.0.join(CURRENT_SHA256), format!("{sum}  s0/MANIFEST.json\n")).expect("written");
+        let (served, events) = catalog();
+        assert_eq!(failed(&events), None);
+        assert!(served.slots()[0].ready().expect("served").summed);
+        // ...upper case and `sha256sum`'s binary mark read too...
+        fs::write(
+            dir.0.join(CURRENT_SHA256),
+            format!("{} *s0/MANIFEST.json", sum.to_uppercase()),
+        )
+        .expect("written");
+        assert_eq!(failed(&catalog().1), None);
+        // ...one naming another snapshot is ignored, as a publisher leaves it between its steps...
+        fs::write(
+            dir.0.join(CURRENT_SHA256),
+            format!("{}  s9/MANIFEST.json\n", "0".repeat(64)),
+        )
+        .expect("written");
+        let (served, events) = catalog();
+        assert_eq!(failed(&events), None);
+        assert!(!served.slots()[0].ready().expect("served").summed);
+        // ...another sum refuses it, as a damaged `covers_seq` would be...
+        fs::write(
+            dir.0.join(CURRENT_SHA256),
+            format!("{}  s0/MANIFEST.json\n", "0".repeat(64)),
+        )
+        .expect("written");
+        let (refused, events) = catalog();
+        let (code, reason) = failed(&events).expect("refused");
+        assert_eq!(code, "checksum");
+        assert!(reason.contains("CURRENT.sha256"), "{reason}");
+        assert!(refused.slots()[0].ready().is_err());
+        // ...and so does a file that isn't one such line.
+        for text in [
+            "",
+            "s0\n",
+            &format!("{sum} s0/MANIFEST.json"),
+            &format!("{sum}  s0/MANIFEST.json\nmore"),
+        ] {
+            fs::write(dir.0.join(CURRENT_SHA256), text).expect("written");
+            assert_eq!(failed(&catalog().1).map(|(code, _)| code), Some("checksum"), "{text:?}");
+        }
+        fs::remove_file(dir.0.join(CURRENT_SHA256)).expect("removed");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.0.join("s0").join(snapshot::MANIFEST), dir.0.join(CURRENT_SHA256))
+                .expect("a link");
+            assert_eq!(failed(&catalog().1).map(|(code, _)| code), Some("checksum"));
+        }
     }
 
     #[test]

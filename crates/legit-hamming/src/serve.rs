@@ -4,7 +4,8 @@
 //! A task's `task_name` is `search` (or `default`) or `stats`, and its `options` field
 //! holds the JSON object [`Service::search`] or [`Service::stats`] reads; its result's `result`
 //! field holds the object they write, the same bytes `legit-hamming query` writes for the same
-//! options and snapshot. An error result carries the contract's `error_type`, and `result` holds
+//! options and snapshot, but for each query's `plan` where one process built the multi-index
+//! tables and the other, with less memory available, did not. An error result carries the contract's `error_type`, and `result` holds
 //! the error object. The crate's README states every field.
 //!
 //! [`Server`] runs a bulk [`Worker`] on `hamming_tasks`, a [`FastWorker`] on
@@ -590,6 +591,16 @@ pub fn log_event(event: &Event) {
         }
         Event::LogFailed { set, reason } => {
             tracing::error!(set = %set, reason = %reason, "Writing a change log failed");
+        }
+        Event::NotShortened { set, snapshot, reason } => {
+            // An error, not a warning: until a later swap shortens it, the log only grows, and
+            // changes are refused (`log_full`) once it reaches `--max-log-bytes`...
+            tracing::error!(
+                set = %set,
+                snapshot = %snapshot,
+                reason = %reason,
+                "A snapshot is served, but couldn't be made durable; the change log keeps every change"
+            );
         }
         Event::Failed {
             set,

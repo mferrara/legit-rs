@@ -121,6 +121,40 @@ fn each_reply_arrives_while_the_input_stays_open() {
 }
 
 #[test]
+fn a_line_over_the_limit_is_refused_and_the_rest_compared() {
+    let a = Hash::from_hex(Algorithm::PerceptualV1, "c3f00f3c99a5a55a").expect("valid");
+    let pair = json!({"id": 1, "a": a.to_string(), "b": a.to_string()}).to_string();
+    let long = json!({"id": 2, "a": "x".repeat(300), "b": a.to_string()}).to_string();
+    let input = format!("{pair}\n{long}\n{pair}\n");
+    let limit = (pair.len() + 10).to_string();
+    let output = support::run(&["distance", "--max-line-bytes", &limit], input.as_bytes());
+    assert_eq!(output.status.code(), Some(1));
+    let results = json_lines(&output.stdout);
+    assert_eq!(results.len(), 3);
+    assert_eq!(
+        (results[0]["status"].as_str(), results[2]["status"].as_str()),
+        (Some("success"), Some("success"))
+    );
+    assert_eq!(results[1]["line"], 2);
+    assert_eq!(
+        results[1]["id"],
+        json!(null),
+        "the long line isn't read, so its id isn't known"
+    );
+    assert_eq!(results[1]["error_type"], "invalid_request");
+    assert!(
+        results[1]["error"]
+            .as_str()
+            .expect("a message")
+            .contains("--max-line-bytes")
+    );
+    // The default holds a line of 8 MiB...
+    let output = support::run(&["distance"], input.as_bytes());
+    assert_eq!(output.status.code(), Some(1), "only the garbage pair fails");
+    assert_eq!(json_lines(&output.stdout)[1]["error_type"], "invalid_hash");
+}
+
+#[test]
 fn an_existing_output_is_refused_and_kept() {
     let hash = Hash::from_hex(Algorithm::BlockhashV1, &"5a".repeat(32)).expect("valid");
     let input = json!({"a": hash.to_string(), "b": hash.to_string()}).to_string();

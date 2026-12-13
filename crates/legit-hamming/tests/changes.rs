@@ -781,49 +781,124 @@ fn a_refusal_that_may_pass_later_keeps_its_task_id_or_a_stale_copy_lands_an_olde
 }
 
 #[test]
-fn a_repeat_is_recognised_after_its_entries_are_dropped_within_the_window_only() {
-    for (window, recognised) in [(Duration::from_secs(3600), true), (Duration::ZERO, false)] {
-        let mut harness = Harness::new(Limits::default());
-        harness.repeat_window = window;
-        harness
-            .set
-            .publish("s0", &records_of(&BTreeMap::from([(1u64, 0xffu64)])));
-        harness.open();
-        let first = harness
-            .change("t1", "replace", &records_options(&[(7, 0x0fu64)]))
-            .expect("applied");
-        harness
-            .change("t2", "replace", &records_options(&[(7, 0xf0u64)]))
-            .expect("applied");
-        // A snapshot covering both: the log drops their entries...
-        let rows = BTreeMap::from([(1u64, 0xffu64), (7, 0xf0)]);
-        snapshot::write_covering(&harness.set.path().join("s1"), &records_of(&rows), 10, Some(2)).expect("written");
-        harness.set.point("s1");
+fn a_repeat_is_forgotten_at_the_swap_that_covers_it_with_no_window() {
+    let mut harness = Harness::new(Limits::default());
+    harness.repeat_window = Duration::ZERO;
+    harness
+        .set
+        .publish("s0", &records_of(&BTreeMap::from([(1u64, 0xffu64)])));
+    harness.open();
+    harness
+        .change("t1", "replace", &records_options(&[(7, 0x0fu64)]))
+        .expect("applied");
+    harness
+        .change("t2", "replace", &records_options(&[(7, 0xf0u64)]))
+        .expect("applied");
+    // A snapshot covering both: the log drops their entries, and with no window their records...
+    let rows = BTreeMap::from([(1u64, 0xffu64), (7, 0xf0)]);
+    snapshot::write_covering(&harness.set.path().join("s1"), &records_of(&rows), 10, Some(2)).expect("written");
+    harness.set.point("s1");
+    harness.refresh();
+    let stats = harness.stats();
+    assert_eq!(
+        (&stats["changes"]["log"]["entries"], &stats["changes"]["log"]["tasks"]),
+        (&json!(0), &json!(0)),
+        "{stats}"
+    );
+    // ...so a late copy of `t1` is applied again, as a new change, and puts its old value back.
+    let again = harness
+        .change("t1", "replace", &records_options(&[(7, 0x0fu64)]))
+        .expect("applied");
+    assert_eq!((&again["seq"], &again["changed"]), (&json!(3), &json!(1)));
+    // The log's position never goes back, across a restart too.
+    harness.open();
+    let next = harness
+        .change("t9", "remove", &remove_options::<u64>(&[1]))
+        .expect("removed");
+    assert_eq!(next["seq"], 4);
+}
+
+#[test]
+fn a_repeat_is_recognized_for_a_window_counted_from_the_swap_that_covers_it() {
+    // A short window, and pauses longer than it: what is kept is kept by the rule, not by a race...
+    let window = Duration::from_millis(300);
+    let pause = || std::thread::sleep(window + Duration::from_millis(200));
+    let mut harness = Harness::new(Limits::default());
+    harness.repeat_window = window;
+    let rows = BTreeMap::from([(1u64, 0xffu64), (7, 0xf0)]);
+    harness
+        .set
+        .publish("s0", &records_of(&BTreeMap::from([(1u64, 0xffu64)])));
+    harness.open();
+    let first = harness
+        .change("t1", "replace", &records_options(&[(7, 0x0fu64)]))
+        .expect("applied");
+    harness
+        .change("t2", "replace", &records_options(&[(7, 0xf0u64)]))
+        .expect("applied");
+    let swap = |harness: &mut Harness, name: &str| {
+        snapshot::write_covering(&harness.set.path().join(name), &records_of(&rows), 10, Some(2)).expect("written");
+        harness.set.point(name);
         harness.refresh();
-        let stats = harness.stats();
-        assert_eq!(stats["changes"]["log"]["entries"], 0, "{stats}");
-        assert_eq!(
-            stats["changes"]["log"]["tasks"],
-            if recognised { 2 } else { 0 },
-            "{stats}"
-        );
+        harness.stats()["changes"]["log"].clone()
+    };
+    let recognized = |harness: &Harness| {
         let again = harness
             .change("t1", "replace", &records_options(&[(7, 0x0fu64)]))
             .expect("answered");
-        if recognised {
-            assert_eq!(again, first);
-        } else {
-            // Forgotten: applied again, as a new change, which puts its old value back...
-            assert_eq!(again["seq"], 3);
-            assert_eq!(again["changed"], 1);
-        }
-        // Either way the log's position never goes back, across a restart too.
-        harness.open();
-        let next = harness
-            .change("t9", "remove", &remove_options::<u64>(&[1]))
-            .expect("removed");
-        assert_eq!(next["seq"], if recognised { 3 } else { 4 });
-    }
+        assert_eq!(again, first, "answered from the log, changing nothing");
+    };
+    // Applied longer than the window ago: 0.1.4 forgot them at the swap that covers them. The window
+    // counts from that swap instead, so both are kept without their entries...
+    pause();
+    let log = swap(&mut harness, "s1");
+    assert_eq!((&log["entries"], &log["tasks"]), (&json!(0), &json!(2)), "{log}");
+    recognized(&harness);
+    // ...and a restart counts again from its first swap, for when this process's swaps were isn't
+    // known after it: a swap after the window, then, keeps them...
+    pause();
+    harness.open();
+    let log = swap(&mut harness, "s2");
+    assert_eq!(log["tasks"], 2, "{log}");
+    recognized(&harness);
+    // ...and the next swap, a window after that one, forgets them: a late copy is then new.
+    pause();
+    let log = swap(&mut harness, "s3");
+    assert_eq!((&log["tasks"], &log["base_seq"]), (&json!(0), &json!(2)), "{log}");
+    let late = harness
+        .change("t1", "replace", &records_options(&[(7, 0x0fu64)]))
+        .expect("applied");
+    assert_eq!((&late["seq"], &late["changed"]), (&json!(3), &json!(1)));
+}
+
+#[test]
+fn a_reader_s_stats_give_the_log_as_its_snapshot_was_replayed_over_it() {
+    let mut harness = Harness::new(Limits::default());
+    harness
+        .set
+        .publish("s0", &records_of(&BTreeMap::from([(1u64, 0xffu64)])));
+    harness.open();
+    harness
+        .change("t1", "replace", &records_options(&[(7, 0x0fu64)]))
+        .expect("applied");
+    // A reader, as `stats` and `query` are, opens the log at seq 1...
+    let reader =
+        Catalog::new(vec![SetSpec::index(INDEX, harness.set.path())], harness.config(false)).expect("the reader opens");
+    // ...the writer goes on to seq 2 before the reader loads its snapshot...
+    harness
+        .change("t2", "replace", &records_options(&[(8, 0x0fu64)]))
+        .expect("applied");
+    reader.refresh(&mut |_| {});
+    let service = Service::new(Arc::new(reader), harness.limits, 1);
+    let options = json!({"format": 1, "index": INDEX}).to_string();
+    let stats: Json = serde_json::from_str(&service.stats(&options).expect("stats")).expect("JSON");
+    // ...and its stats give one position: the one it serves at, the log as it read it then.
+    assert_eq!(stats["seq"], 2, "{stats}");
+    assert_eq!(
+        (&stats["changes"]["log"]["last_seq"], &stats["changes"]["log"]["tasks"]),
+        (&json!(2), &json!(2)),
+        "{stats}"
+    );
 }
 
 #[test]

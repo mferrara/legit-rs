@@ -98,8 +98,10 @@ pub const TASK_FIELDS: [&str; 5] = ["id", "text_data", "image_data", "image_url"
 /// an optional `id`.
 pub const DISTANCE_FIELDS: [&str; 3] = ["id", "a", "b"];
 
-/// The fields a result adds to the contract's own: `result`, the runner's result object as JSON.
-pub const RESULT_FIELDS: [&str; 1] = ["result"];
+/// The fields a result adds to the contract's own: `result`, the runner's result object as JSON,
+/// and on a fetch that ended on a refused HTTP status, `http_status`, that status in decimal
+/// digits.
+pub const RESULT_FIELDS: [&str; 2] = ["result", "http_status"];
 
 /// The sources the fast lane takes: text only. Images, inline or by URL, go to the bulk lane.
 pub const FAST_SOURCES: [&str; 1] = ["text_data"];
@@ -208,6 +210,7 @@ pub(crate) struct Counters {
     failed: AtomicU64,
     fast_done: AtomicU64,
     fast_failed: AtomicU64,
+    released: AtomicU64,
     fetched: AtomicU64,
     fetched_bytes: AtomicU64,
     /// How long each answered task took, per lane, since the stats file's last write.
@@ -226,9 +229,10 @@ pub(crate) struct Counters {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[non_exhaustive]
 pub struct Stats {
-    /// Bulk tasks being handled now.
+    /// Bulk tasks being handled now: from the handler's start to its return, or its panic.
     pub in_flight: u64,
-    /// Bulk tasks answered, errors included.
+    /// Bulk tasks answered, errors included. A task whose handler panicked is answered with an
+    /// `internal` error, so it's counted here and in `failed`.
     pub done: u64,
     /// Of those, the ones answered with an error, or with an error on any definition.
     pub failed: u64,
@@ -236,6 +240,15 @@ pub struct Stats {
     pub fast_done: u64,
     /// Of those, the failures.
     pub fast_failed: u64,
+    /// Bulk tasks the handler ran and the worker released without an answer, for another worker
+    /// to run: abandoned at a stop or on a lost lease, or whose lease is found lost by the time the
+    /// handler returns (the worker asks once, then), when the worker discards the answer. Neither `done` nor `failed`. Not among them: a task whose
+    /// handler is still running when the shutdown grace ends, which the worker releases while it
+    /// runs; the handler can't learn of that release, so its return is counted in `done`. The
+    /// fast lane releases none:
+    /// its worker answers a task its handler abandons with an `internal` error, counted in
+    /// `fast_done` and `fast_failed`.
+    pub released: u64,
     /// URLs fetched.
     pub fetched: u64,
     /// Bytes fetched from URLs.
@@ -418,6 +431,13 @@ impl Server {
         events_max: Option<usize>,
         #[cfg(unix)] socket: Option<EventsSocket>,
     ) -> legit_streams::Result<Self> {
+        // The kind as configured, from its task stream's name, for the log...
+        let kind = config
+            .worker
+            .stream
+            .strip_suffix("_tasks")
+            .unwrap_or(&config.worker.stream)
+            .to_owned();
         // The start, on both clocks, before any task can be answered...
         let started = Instant::now();
         let wall = SystemTime::now();
@@ -487,7 +507,7 @@ impl Server {
                 return Err(error);
             }
         };
-        tracing::info!(kind = KIND, fast = fast.is_some(), "Hashing worker started");
+        tracing::info!(kind, fast = fast.is_some(), "Hashing worker started");
         let meter = Meter {
             counters,
             shared,

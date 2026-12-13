@@ -6,7 +6,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -85,8 +85,10 @@ impl Histogram {
     }
 }
 
-/// The median and 95th percentile of the time tasks took over an interval, each accurate to within
-/// 10%.
+/// The median and 95th percentile of the time tasks took over an interval: each accurate to within
+/// 10% from 0.01 ms to 10 minutes. Every time under 0.01 ms shares one bucket and is given as
+/// 0.01 ms, so there the figure is a bound, not an estimate; past 10 minutes, the same with the
+/// last bound, at or past 10 minutes.
 ///
 /// ```
 /// let times = legit_hasher::serve::Times::new(71.0, 240.0, 1_000);
@@ -224,12 +226,15 @@ impl Meter {
         let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         let counters = &self.counters;
         let (connections_opened, connections_reused, connect_retries) = self.shared.fetcher.connection_counts();
+        // `in_flight` first, with `Acquire`: a task it no longer counts has its outcome counted
+        // below, as the handler counts the outcome before it lowers `in_flight`.
         Stats {
-            in_flight: load(&counters.in_flight),
+            in_flight: counters.in_flight.load(Ordering::Acquire),
             done: load(&counters.done),
             failed: load(&counters.failed),
             fast_done: load(&counters.fast_done),
             fast_failed: load(&counters.fast_failed),
+            released: load(&counters.released),
             fetched: load(&counters.fetched),
             fetched_bytes: load(&counters.fetched_bytes),
             connections_opened,
@@ -368,9 +373,10 @@ pub fn stats_document(
 ) -> String {
     let interval = previous.map(|previous| sample.uptime.saturating_sub(previous.uptime).as_secs_f64());
     let stats = &sample.stats;
-    let lane = |answered: u64, failed: u64, before: Option<u64>, times: Option<Times>| Lane {
+    let lane = |answered: u64, failed: u64, released: Option<u64>, before: Option<u64>, times: Option<Times>| Lane {
         answered,
         failed,
+        released,
         // Undefined over an interval of no length...
         rate_per_s: interval
             .zip(before)
@@ -396,6 +402,7 @@ pub fn stats_document(
         bulk: lane(
             stats.done,
             stats.failed,
+            Some(stats.released),
             previous.map(|previous| previous.stats.done),
             sample.bulk_times,
         ),
@@ -403,6 +410,7 @@ pub fn stats_document(
             lane(
                 stats.fast_done,
                 stats.fast_failed,
+                None,
                 previous.map(|previous| previous.stats.fast_done),
                 sample.fast_times,
             )
@@ -451,6 +459,9 @@ struct Document<'a> {
 struct Lane {
     answered: u64,
     failed: u64,
+    /// The bulk lane's only: the fast lane answers every task its handler ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    released: Option<u64>,
     rate_per_s: Option<f64>,
     median_ms: Option<f64>,
     p95_ms: Option<f64>,
@@ -570,8 +581,10 @@ impl StatsFile {
 
     /// Read the backlog of `group` on the task stream `stream` once per write, with
     /// [`Streams::group_backlog`] on `streams`, waiting at most [`BACKLOG_TIMEOUT`]. Give it a
-    /// connection of its own, not the workers': a read that's slow then delays no task, and a read
-    /// still running at the next write is waited for rather than started again.
+    /// connection of its own, not the workers': a read that's slow then delays no task. A read still
+    /// running at the next write isn't started again: that document is written without a backlog. A
+    /// read that answers after its write's wait is never written, since it isn't that of the
+    /// document being written.
     #[must_use]
     pub fn with_backlog(
         mut self,
@@ -699,18 +712,35 @@ impl std::fmt::Debug for BacklogReader {
 }
 
 impl BacklogReader {
-    /// The backlog, or `None` when it couldn't be read in time or the streams can't tell.
+    /// The backlog read for this write, or `None` when it couldn't be read in time or the streams
+    /// can't tell. Never an earlier write's read that answered late: that answer is as old as the
+    /// earlier write, and a drain check reading it as current could take a stale `0` for drained.
     fn read(&mut self) -> Option<GroupBacklog> {
-        let receiver = match self.running.take() {
-            // An earlier read still running: wait for it, rather than pile another on...
-            Some(receiver) => receiver,
-            None => match self.start() {
-                Ok(receiver) => receiver,
-                Err(error) => {
-                    self.failed("thread", &error);
+        if let Some(receiver) = self.running.take() {
+            match receiver.try_recv() {
+                // An earlier read still running: this document goes without, rather than pile
+                // another read on a server already slow to answer...
+                Err(TryRecvError::Empty) => {
+                    self.running = Some(receiver);
+                    self.failed(
+                        "timeout",
+                        &format_args!(
+                            "an earlier read is still unanswered after {} s",
+                            BACKLOG_TIMEOUT.as_secs()
+                        ),
+                    );
                     return None;
                 }
-            },
+                // It answered since, for an earlier document: start one for this one...
+                Ok(_) | Err(TryRecvError::Disconnected) => {}
+            }
+        }
+        let receiver = match self.start() {
+            Ok(receiver) => receiver,
+            Err(error) => {
+                self.failed("thread", &error);
+                return None;
+            }
         };
         match receiver.recv_timeout(BACKLOG_TIMEOUT) {
             Ok(Ok(backlog)) => {

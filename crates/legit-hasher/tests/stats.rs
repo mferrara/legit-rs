@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 
 use image::DynamicImage;
 use legit_hasher::serve::{FetchPolicy, Meter, Sample, ServeConfig, Server, StatsFile, StatsState, stats_document};
-use legit_streams::{FastCaller, GroupBacklog, MemoryStreams, Producer, ResultReader, Streams, Task, TaskResult};
+use legit_streams::{
+    AutoClaim, Entry, EntryId, FastCaller, GroupBacklog, MemoryStreams, Pending, Producer, Renewal, ResultReader,
+    Streams, Task, TaskResult,
+};
 use serde_json::Value;
 
 use crate::support::{self, Scratch, http::HttpServer};
@@ -141,12 +144,15 @@ fn the_first_document_has_every_field_and_no_interval_rates_or_times() {
     assert!(document["interval_s"].is_null());
     assert_eq!(document["jobs"], 4);
     assert_eq!(document["in_flight"], 0);
-    for lane in ["bulk", "fast"] {
-        let lane = &document[lane];
-        assert_eq!(
-            sorted(keys(lane)),
-            ["answered", "failed", "median_ms", "p95_ms", "rate_per_s"]
-        );
+    for name in ["bulk", "fast"] {
+        let lane = &document[name];
+        // Only the bulk lane releases tasks...
+        let mut expected = vec!["answered", "failed", "median_ms", "p95_ms", "rate_per_s"];
+        if name == "bulk" {
+            expected.push("released");
+            assert_eq!(lane["released"], 0);
+        }
+        assert_eq!(sorted(keys(lane)), expected);
         assert_eq!((&lane["answered"], &lane["failed"]), (&Value::from(0), &Value::from(0)));
         for figure in ["rate_per_s", "median_ms", "p95_ms"] {
             assert!(lane[figure].is_null(), "{figure}");
@@ -361,6 +367,149 @@ fn the_backlog_is_the_task_streams_and_null_when_it_cant_be_read() {
             .with_backlog(shared, "hash_tasks", "no_such_workers");
     missing.write(meter.sample(), StatsState::Stopped).expect("written");
     assert!(read_document(&path)["backlog"].is_null());
+}
+
+/// Streams whose backlog reads wait for a gate, answering the `n`th read with `n` tasks waiting;
+/// everything else is a [`MemoryStreams`]'.
+#[derive(Debug, Default)]
+struct GatedBacklog {
+    inner: MemoryStreams,
+    open: std::sync::Mutex<bool>,
+    opened: std::sync::Condvar,
+    reads: std::sync::atomic::AtomicU64,
+}
+
+impl GatedBacklog {
+    fn set(&self, open: bool) {
+        *self.open.lock().unwrap_or_else(PoisonError::into_inner) = open;
+        self.opened.notify_all();
+    }
+}
+
+impl Streams for GatedBacklog {
+    fn xadd(&self, stream: &str, fields: &[(&[u8], &[u8])]) -> legit_streams::Result<EntryId> {
+        self.inner.xadd(stream, fields)
+    }
+    fn xlen(&self, stream: &str) -> legit_streams::Result<u64> {
+        self.inner.xlen(stream)
+    }
+    fn xgroup_create(&self, stream: &str, group: &str) -> legit_streams::Result<bool> {
+        self.inner.xgroup_create(stream, group)
+    }
+    fn xreadgroup(
+        &self,
+        stream: &str,
+        group: &str,
+        consumer: &str,
+        count: usize,
+        block: Option<Duration>,
+    ) -> legit_streams::Result<Vec<Entry>> {
+        self.inner.xreadgroup(stream, group, consumer, count, block)
+    }
+    fn xautoclaim(
+        &self,
+        stream: &str,
+        group: &str,
+        consumer: &str,
+        min_idle: Duration,
+        start: EntryId,
+        count: usize,
+    ) -> legit_streams::Result<AutoClaim> {
+        self.inner.xautoclaim(stream, group, consumer, min_idle, start, count)
+    }
+    fn xclaim_justid(
+        &self,
+        stream: &str,
+        group: &str,
+        consumer: &str,
+        ids: &[EntryId],
+        idle: Option<Duration>,
+    ) -> legit_streams::Result<Vec<EntryId>> {
+        self.inner.xclaim_justid(stream, group, consumer, ids, idle)
+    }
+    fn xpending_entry(&self, stream: &str, group: &str, id: EntryId) -> legit_streams::Result<Option<Pending>> {
+        self.inner.xpending_entry(stream, group, id)
+    }
+    fn xpending_consumer(
+        &self,
+        stream: &str,
+        group: &str,
+        consumer: &str,
+        count: usize,
+    ) -> legit_streams::Result<Vec<Pending>> {
+        self.inner.xpending_consumer(stream, group, consumer, count)
+    }
+    fn xack(&self, stream: &str, group: &str, ids: &[EntryId]) -> legit_streams::Result<u64> {
+        self.inner.xack(stream, group, ids)
+    }
+    fn xdel(&self, stream: &str, ids: &[EntryId]) -> legit_streams::Result<u64> {
+        self.inner.xdel(stream, ids)
+    }
+    fn xgroup_delconsumer(&self, stream: &str, group: &str, consumer: &str) -> legit_streams::Result<u64> {
+        self.inner.xgroup_delconsumer(stream, group, consumer)
+    }
+    fn renew_lease(&self, stream: &str, group: &str, consumer: &str, id: EntryId) -> legit_streams::Result<Renewal> {
+        self.inner.renew_lease(stream, group, consumer, id)
+    }
+    fn release_lease(
+        &self,
+        stream: &str,
+        group: &str,
+        consumer: &str,
+        id: EntryId,
+        idle: Duration,
+    ) -> legit_streams::Result<bool> {
+        self.inner.release_lease(stream, group, consumer, id, idle)
+    }
+    fn group_backlog(&self, _: &str, _: &str) -> legit_streams::Result<Option<GroupBacklog>> {
+        let read = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*open {
+            open = self.opened.wait(open).unwrap_or_else(PoisonError::into_inner);
+        }
+        Ok(Some(GroupBacklog::new(0, Some(read))))
+    }
+}
+
+#[test]
+fn a_backlog_read_that_answers_late_is_never_written() {
+    let streams = Arc::new(GatedBacklog::default());
+    let scratch = Scratch::new("stats-late-backlog");
+    let path = scratch.path("stats.json");
+    let shared: Arc<dyn Streams> = Arc::clone(&streams) as Arc<dyn Streams>;
+    let mut file =
+        StatsFile::new(&path)
+            .expect("the directory exists")
+            .with_backlog(shared, "hash_tasks", "hash_workers");
+    let (_streams, server) = start(config());
+    let meter = server.meter();
+    let waiting = |path: &Path| read_document(path)["backlog"]["waiting"].clone();
+
+    // The first read outlasts its write's wait...
+    file.write(meter.sample(), StatsState::Running).expect("written");
+    assert!(read_document(&path)["backlog"].is_null());
+    // ...and a write while it's still unanswered starts no other, and doesn't wait.
+    let started = Instant::now();
+    file.write(meter.sample(), StatsState::Running).expect("written");
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(read_document(&path)["backlog"].is_null());
+    assert_eq!(streams.reads.load(Ordering::SeqCst), 1);
+
+    // It answers late, 1 waiting: the next document reads afresh rather than write that answer.
+    streams.set(true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && streams.reads.load(Ordering::SeqCst) == 1 {
+        file.write(meter.sample(), StatsState::Running).expect("written");
+        if !read_document(&path)["backlog"].is_null() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(waiting(&path), 2, "the backlog of the document's own read");
+    file.write(meter.sample(), StatsState::Running).expect("written");
+    assert_eq!(waiting(&path), 3);
+    server.stop();
+    server.join().expect("the server stops");
 }
 
 #[test]
@@ -645,6 +794,7 @@ fn no_name_address_error_hash_or_model_type_reaches_the_file() {
         "running",
         "stopped",
         "answered",
+        "released",
         "failed",
         "rate_per_s",
         "median_ms",

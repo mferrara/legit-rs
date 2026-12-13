@@ -3,8 +3,10 @@
 //! contract, within limits checked before any work starts.
 //!
 //! It is the part `legit-hamming query` and `legit-hamming serve` share, with no Redis in it: the
-//! command line and the stream worker give the same bytes for the same options and snapshot,
-//! because both call [`Service::search`]. The crate's README, "Running it as a service", states
+//! command line and the stream worker give the same matches for the same options and snapshot,
+//! because both call [`Service::search`], and the same bytes but for each query's `plan`, which
+//! can differ where one process built the multi-index tables and the other, with less memory
+//! available at its load, did not. The crate's README, "Running it as a service", states
 //! every field.
 //!
 //! - A [`Catalog`] holds the indexes and subsets named on the command line, each a directory of
@@ -49,6 +51,7 @@ mod error;
 mod limits;
 pub mod log;
 mod memory;
+mod publish;
 mod request;
 mod set;
 mod time;
@@ -58,6 +61,7 @@ pub use catalog::{Catalog, Event, LoadConfig, SetSpec, TableMemory, Totals, Veri
 pub use error::{CONFLICT_IDS, ErrorType, SUPPORTED_MODELS, ServiceError};
 pub use limits::{Lane, Limits};
 pub use memory::{available_memory, process_rss};
+pub use publish::publish;
 pub use request::{is_valid_name, shorten};
 pub use time::rfc3339;
 
@@ -67,3 +71,11 @@ pub const FORMAT: u32 = 1;
 
 /// The name of the one-line file in an index or subset directory that names the snapshot to serve.
 pub const CURRENT: &str = "CURRENT";
+
+/// The name of the optional one-line file beside [`CURRENT`] that gives the SHA-256 of the manifest
+/// of the snapshot it names, as `sha256sum` prints it in the set directory:
+/// `<64 hex digits>  <snapshot>/MANIFEST.json`. When it names the snapshot `CURRENT` names, a load
+/// checks the manifest against it, so a manifest damaged on disk, its `covers_seq` included, is
+/// refused; one naming another snapshot is ignored. [`publish`] writes it, as the accept script in
+/// the crate's `deploy/` does; a reader of an earlier version ignores it.
+pub const CURRENT_SHA256: &str = "CURRENT.sha256";

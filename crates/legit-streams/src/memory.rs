@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
+use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -181,6 +182,32 @@ impl MemoryStreams {
             .map_or_else(Vec::new, |group| group.consumers.iter().cloned().collect())
     }
 
+    /// Destroy a consumer group, as `XGROUP DESTROY` does: its pending list and its consumers go
+    /// with it, the stream's entries stay, and a read blocked on the group returns `NOGROUP`.
+    /// Returns whether the group existed. A helper for tests that stage an operator's action:
+    /// [`Streams`] has no such command, since nothing in this crate destroys a group.
+    ///
+    /// ```
+    /// use legit_streams::{Error, MemoryStreams, Streams};
+    ///
+    /// let streams = MemoryStreams::new();
+    /// streams.xgroup_create("hash_tasks", "hash_workers")?;
+    /// assert!(streams.xgroup_destroy("hash_tasks", "hash_workers"));
+    /// let read = streams.xreadgroup("hash_tasks", "hash_workers", "c", 1, None);
+    /// assert!(matches!(read, Err(Error::NoGroup { .. })));
+    /// # Ok::<(), legit_streams::Error>(())
+    /// ```
+    pub fn xgroup_destroy(&self, stream: &str, group: &str) -> bool {
+        let destroyed = self
+            .lock()
+            .get_mut(stream)
+            .is_some_and(|stream| stream.groups.remove(group).is_some());
+        if destroyed {
+            self.inner.added.raise();
+        }
+        destroyed
+    }
+
     /// How long until a key's expiry, or `None` when the key doesn't exist or has none, as `PTTL`
     /// tells it.
     ///
@@ -221,7 +248,7 @@ impl MemoryStreams {
         self.lock().get(stream).map_or_else(Vec::new, |stream| {
             stream
                 .entries
-                .range(next_after(after)..)
+                .range((Bound::Excluded(after), Bound::Unbounded))
                 .take(limit)
                 .map(|(id, fields)| Entry::new(*id, fields.clone()))
                 .collect()
@@ -263,7 +290,7 @@ impl MemoryStreams {
         group.consumers.insert(consumer.to_owned());
         let limit = if count == 0 { usize::MAX } else { count };
         let delivered: Vec<Entry> = entries
-            .range(next_after(group.last_delivered)..)
+            .range((Bound::Excluded(group.last_delivered), Bound::Unbounded))
             .take(limit)
             .map(|(id, fields)| Entry::new(*id, fields.clone()))
             .collect();
@@ -315,7 +342,11 @@ impl Streams for MemoryStreams {
             let id = if now > last.ms() {
                 EntryId::new(now, 0)
             } else {
-                EntryId::new(last.ms(), last.seq() + 1)
+                next_after(last).ok_or_else(|| {
+                    Error::Redis(
+                        "ERR The stream has exhausted the last possible ID, unable to add more items".to_owned(),
+                    )
+                })?
             };
             stream.last_id = id;
             stream.entries.insert(
@@ -545,7 +576,9 @@ impl Streams for MemoryStreams {
     fn group_backlog(&self, stream: &str, group: &str) -> Result<Option<GroupBacklog>> {
         let mut streams = self.lock();
         let (entries, group) = group_mut(&mut streams, stream, group)?;
-        let lag = entries.range(next_after(group.last_delivered)..).count() as u64;
+        let lag = entries
+            .range((Bound::Excluded(group.last_delivered), Bound::Unbounded))
+            .count() as u64;
         let length = entries.len() as u64;
         Ok(Some(
             GroupBacklog::new(group.pending.len() as u64, Some(lag)).with_length(length),
@@ -576,11 +609,14 @@ fn pending(id: EntryId, nack: &Nack, now: u64) -> Pending {
     }
 }
 
-/// The smallest id after `id`.
-const fn next_after(id: EntryId) -> EntryId {
-    if id.seq() == u64::MAX {
-        EntryId::new(id.ms() + 1, 0)
+/// The smallest id after `id`, as Redis gives the next entry of a stream whose clock hasn't moved;
+/// `None` after `18446744073709551615-18446744073709551615`, the largest.
+const fn next_after(id: EntryId) -> Option<EntryId> {
+    if id.seq() < u64::MAX {
+        Some(EntryId::new(id.ms(), id.seq() + 1))
+    } else if id.ms() < u64::MAX {
+        Some(EntryId::new(id.ms() + 1, 0))
     } else {
-        EntryId::new(id.ms(), id.seq() + 1)
+        None
     }
 }

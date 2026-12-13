@@ -77,7 +77,22 @@ pub const ALL: &[(&str, Scenario)] = &[
         "a task over the limits is invalid_task, however large its echoes",
         oversized_task_is_invalid_task,
     ),
+    (
+        "a group destroyed under a running handler: one run, one result",
+        group_destroyed_under_a_running_handler,
+    ),
+    (
+        "a lease lost before the handler starts: the handler never starts",
+        lease_lost_before_the_handler_starts,
+    ),
+    (
+        "a lease whose state stays unknown: retried, then the result is written and counted",
+        unknown_lease_is_retried_then_written,
+    ),
 ];
+
+/// Destroys a consumer group, as an operator's `XGROUP DESTROY <stream> <group>` does.
+pub type GroupDestroyer = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// What a scenario runs on: the streams, the clock, and a prefix that keeps its keys apart.
 pub struct Harness {
@@ -86,6 +101,7 @@ pub struct Harness {
     prefix: String,
     reader: Mutex<Option<ResultReader>>,
     read: Mutex<Vec<TaskResult>>,
+    destroy_group: Option<GroupDestroyer>,
 }
 
 impl Harness {
@@ -96,7 +112,26 @@ impl Harness {
             prefix: prefix.into(),
             reader: Mutex::new(None),
             read: Mutex::new(Vec::new()),
+            destroy_group: None,
         }
+    }
+
+    /// Let the scenarios destroy a group, which [`Streams`] has no command for: the double does it
+    /// in memory, a server with `XGROUP DESTROY` on a connection of the runner's own.
+    #[must_use]
+    pub fn with_group_destroyer(mut self, destroy: GroupDestroyer) -> Self {
+        self.destroy_group = Some(destroy);
+        self
+    }
+
+    /// Destroy a group of one of this scenario's streams, named without any key prefix.
+    #[track_caller]
+    pub fn destroy_group(&self, stream: &str, group: &str) {
+        let destroy = self
+            .destroy_group
+            .as_ref()
+            .expect("the runner gives the harness a way to destroy a group");
+        destroy(stream, group);
     }
 
     /// A key of this scenario's.
@@ -146,6 +181,25 @@ impl Harness {
                 started.elapsed() < Duration::from_secs(10),
                 "timed out waiting for {what}"
             );
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Let time pass in steps of `step`, moving a manual clock or sleeping, until `check` holds:
+    /// for a thread that waits on the clock but doesn't take part in it, such as a task's.
+    #[track_caller]
+    pub fn advance_until(&self, what: &str, step: Duration, mut check: impl FnMut() -> bool) {
+        let started = Instant::now();
+        loop {
+            self.clock.settle();
+            if check() {
+                return;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "timed out waiting for {what}"
+            );
+            self.advance(step);
             thread::sleep(Duration::from_millis(2));
         }
     }
@@ -786,6 +840,8 @@ pub struct Renewals {
     pub deletes_fail: Mutex<usize>,
     /// How many of the next acknowledgements fail before reaching the server.
     pub acks_fail: Mutex<usize>,
+    /// How many of the consumer's renewals were stalled.
+    stalled: AtomicUsize,
 }
 
 impl Renewals {
@@ -799,6 +855,7 @@ impl Renewals {
             failed_writes: AtomicUsize::new(0),
             deletes_fail: Mutex::new(0),
             acks_fail: Mutex::new(0),
+            stalled: AtomicUsize::new(0),
         })
     }
 
@@ -926,6 +983,7 @@ impl Streams for Renewals {
                 Mode::Pass => {}
                 Mode::Stall => {
                     self.set(Mode::Stall);
+                    self.stalled.fetch_add(1, Ordering::SeqCst);
                     return Err(Error::Redis("the heartbeat stalled".to_owned()));
                 }
                 Mode::Hook(hook) => hook(),
@@ -1129,10 +1187,11 @@ pub fn no_result_once_the_lease_is_lost(h: &Harness) {
 
 /// Worker A has run its task, but its result stream can't be reached and its renewals don't reach
 /// the server, so it keeps retrying the write while the entry sits idle past the threshold, and
-/// worker B claims the task. When A's connection recovers, its next try checks the lease first,
-/// finds it lost, and stops: A writes nothing and acknowledges nothing, and B's run stands.
-/// Before, A renewed once before the first try only: its retries wrote its result and then
-/// acknowledged and deleted the entry B was running.
+/// worker B claims the task. Each try first renews the lease a few times, then goes ahead with its
+/// state unknown. When A's connection recovers, its next try checks the lease first, finds it
+/// lost, and stops: A writes nothing and acknowledges nothing, and B's run stands. Before, A
+/// renewed once before the first try only: its retries wrote its result and then acknowledged and
+/// deleted the entry B was running.
 pub fn no_retry_once_the_lease_is_lost(h: &Harness) {
     let renewals = Renewals::new(Arc::clone(&h.streams), "worker-a");
     renewals.set(Mode::Stall);
@@ -1150,7 +1209,8 @@ pub fn no_retry_once_the_lease_is_lost(h: &Harness) {
     .clock(h.clock.clone())
     .spawn()
     .expect("worker A starts");
-    h.eventually("A's first failed write", || {
+    // A renews again, pausing, before it goes ahead with the lease's state unknown...
+    h.advance_until("A's first failed write", Duration::from_millis(100), || {
         renewals.failed_writes.load(Ordering::SeqCst) > 0
     });
 
@@ -1173,6 +1233,10 @@ pub fn no_retry_once_the_lease_is_lost(h: &Harness) {
     h.eventually("A to find the lease lost", || !renewals.lost().is_empty());
     let report_a = h.stop(a);
     assert_eq!(report_a.results, 0, "A wrote no result");
+    assert_eq!(
+        report_a.lease_unknown, 1,
+        "A went ahead with the lease unknown, counted once"
+    );
     assert!(h.results().is_empty());
     assert_eq!(
         h.pending(id).map(|pending| pending.consumer),
@@ -1314,4 +1378,144 @@ pub fn oversized_task_is_invalid_task(h: &Harness) {
     assert_eq!(too_large.error_type(), Some("result_too_large"), "{too_large:?}");
     assert_eq!(too_large.get("result"), None);
     assert_eq!(too_large.get("metadata"), Some("m"), "a small echo stays");
+}
+
+/// The pending record of `id` in the scenario's group, or `None` while the group is gone.
+fn pending_if_grouped(h: &Harness, id: EntryId) -> Option<Pending> {
+    h.streams.xpending_entry(&h.tasks(), GROUP, id).ok().flatten()
+}
+
+/// An operator destroys the group while a handler runs. The worker's next read finds `NOGROUP`,
+/// makes the group again from `0`, and reads the running entry again: it isn't started a second
+/// time, the running handler holds the lease again, even when a heartbeat found it lost while the
+/// group was gone, and its result is written once. Before, the second delivery started a second
+/// handler, and the first was no longer tracked by the stop or the concurrency count.
+pub fn group_destroyed_under_a_running_handler(h: &Harness) {
+    let id = h.send(&text_task("app_regrouped", "regrouped"));
+    let runs = Arc::new(AtomicUsize::new(0));
+    let (started, started_rx) = started_channel();
+    let gate = Arc::new(Gate::default());
+    let (counted, held) = (Arc::clone(&runs), Arc::clone(&gate));
+    // A free slot, so the worker reads while the handler runs...
+    let config = WorkerConfig {
+        concurrency: 2,
+        ..h.config("worker-a")
+    };
+    let a = h.spawn(config, move |task: &Task, _: &Context| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        announce(&started, task);
+        held.wait();
+        Ok(upper(task))
+    });
+    assert_eq!(recv(&started_rx), "app_regrouped");
+
+    h.destroy_group(&h.tasks(), GROUP);
+    h.advance_until("the entry delivered again", Duration::from_millis(100), || {
+        pending_if_grouped(h, id).is_some_and(|pending| pending.consumer == "worker-a")
+    });
+    // Heartbeats and reads go on; still one run...
+    h.advance(Duration::from_millis(1_200));
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "the handler wasn't started a second time"
+    );
+
+    gate.open();
+    h.eventually("the result", || h.results().len() == 1);
+    let report = h.stop(a);
+    assert_eq!(report.results, 1);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(h.results().len(), 1, "one result");
+    assert_eq!(h.results()[0].get("result"), Some("REGROUPED"));
+    assert!(pending_if_grouped(h, id).is_none());
+    assert_eq!(h.streams.xlen(&h.tasks()).expect("xlen"), 0);
+}
+
+/// Another worker claims a task between its delivery and the renewal right before its handler
+/// would start. The handler never starts, nothing is written, and the task is left to its owner.
+/// Before, the renewal found the lease lost and the handler started anyway.
+pub fn lease_lost_before_the_handler_starts(h: &Harness) {
+    let id = h.send(&text_task("app_taken", "taken"));
+    let renewals = Renewals::new(Arc::clone(&h.streams), "worker-a");
+    let (streams, tasks) = (Arc::clone(&h.streams), h.tasks());
+    renewals.set(Mode::Hook(Box::new(move || {
+        let taken = streams
+            .xclaim_justid(&tasks, GROUP, "worker-b", &[id], None)
+            .expect("B takes the entry");
+        assert_eq!(taken, [id]);
+    })));
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&runs);
+    let a = Worker::new(
+        h.config("worker-a"),
+        Arc::clone(&renewals),
+        move |task: &Task, _: &Context| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(upper(task))
+        },
+    )
+    .expect("the settings are valid")
+    .clock(h.clock.clone())
+    .spawn()
+    .expect("worker A starts");
+    h.eventually("A's renewal before the handler", || !renewals.lost().is_empty());
+    assert_eq!(renewals.lost()[0], LostLease::OtherConsumer);
+    let report = h.stop(a);
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "the handler never started");
+    assert_eq!(report.results, 0);
+    assert!(h.results().is_empty());
+    assert_eq!(
+        h.pending(id).map(|pending| pending.consumer),
+        Some("worker-b".to_owned()),
+        "the task is left to its owner"
+    );
+    assert_eq!(h.streams.xlen(&h.tasks()).expect("xlen"), 1);
+}
+
+/// A task finishes while its worker's renewals get no answer. Right before the write, the worker
+/// renews again, a few times, pausing in between, and then goes ahead with the lease's state
+/// unknown: the result is written, at least once as the contract has it, the task acknowledged,
+/// and the task counted in the report. Before, one renewal without an answer was enough to go
+/// ahead, and nothing counted it.
+pub fn unknown_lease_is_retried_then_written(h: &Harness) {
+    let id = h.send(&text_task("app_unknown", "unknown"));
+    let renewals = Renewals::new(Arc::clone(&h.streams), "worker-a");
+    let (started, started_rx) = started_channel();
+    let gate = Arc::new(Gate::default());
+    let held = Arc::clone(&gate);
+    let a = Worker::new(
+        h.config("worker-a"),
+        Arc::clone(&renewals),
+        move |task: &Task, _: &Context| {
+            announce(&started, task);
+            held.wait();
+            Ok(upper(task))
+        },
+    )
+    .expect("the settings are valid")
+    .clock(h.clock.clone())
+    .spawn()
+    .expect("worker A starts");
+    assert_eq!(recv(&started_rx), "app_unknown");
+
+    renewals.set(Mode::Stall);
+    gate.open();
+    h.advance_until("the result", Duration::from_millis(100), || h.results().len() == 1);
+    assert!(
+        renewals.stalled.load(Ordering::SeqCst) >= 4,
+        "the renewal before the write was tried four times"
+    );
+    h.advance_until("the acknowledgement", Duration::from_millis(100), || {
+        pending_if_grouped(h, id).is_none()
+    });
+    renewals.set(Mode::Pass);
+    let report = h.stop(a);
+    assert_eq!(report.results, 1);
+    assert_eq!(
+        report.lease_unknown, 1,
+        "counted once, for its write and its acknowledgement"
+    );
+    assert_eq!(h.results()[0].get("result"), Some("UNKNOWN"));
+    assert_eq!(h.streams.xlen(&h.tasks()).expect("xlen"), 0);
 }

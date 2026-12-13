@@ -44,6 +44,10 @@ pub const FAST: &[(&str, Scenario)] = &[
         "a request over the limits is invalid_task, however large its echoes",
         oversized_request_is_invalid_task,
     ),
+    (
+        "a group destroyed under a running fast handler: one run, one reply",
+        group_destroyed_under_a_running_fast_handler,
+    ),
 ];
 
 /// The kind of the scenarios' fast lane: its reply keys are `results:<app>:text:rpc:…`.
@@ -842,6 +846,67 @@ pub fn oversized_request_is_invalid_task(h: &Harness) {
         *ran.lock().unwrap_or_else(PoisonError::into_inner),
         [small.task_id()],
         "the request over the limits isn't run"
+    );
+    assert_fast_stream_is_clean(h, "fast-1");
+}
+
+/// An operator destroys the group while a fast handler runs. The worker makes the group again
+/// from `0`, and its next read delivers the running request again: it isn't run a second time,
+/// and the running handler answers it once and acknowledges it in the new group. Before, the second
+/// delivery started a second handler.
+pub fn group_destroyed_under_a_running_fast_handler(h: &Harness) {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Gate::default());
+    let (started, started_rx) = channel();
+    let (counted, held) = (Arc::clone(&runs), Arc::clone(&gate));
+    // A free slot, so the worker reads while the handler runs...
+    let config = FastWorkerConfig {
+        concurrency: 2,
+        ..fast_config(h, "fast-1")
+    };
+    let running = spawn_fast(h, config, move |task: &Task, _: &Context| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        announce(&started, task.task_id());
+        held.wait();
+        Ok(upper(task))
+    });
+    let task = query(h, "regrouped");
+    let calling = {
+        let (fast, task) = (caller(h), task.clone());
+        thread::spawn(move || fast.call(&task, Duration::from_secs(30)))
+    };
+    assert_eq!(recv(&started_rx), task.task_id());
+
+    h.destroy_group(&fast_stream(h), GROUP);
+    h.advance_until("the request delivered again", Duration::from_millis(100), || {
+        h.streams
+            .xpending_consumer(&fast_stream(h), GROUP, "fast-1", 10)
+            .is_ok_and(|owned| owned.len() == 1)
+    });
+    h.advance(Duration::from_millis(700));
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "the handler wasn't started a second time"
+    );
+
+    gate.open();
+    let started = Instant::now();
+    while !calling.is_finished() {
+        assert!(started.elapsed() < Duration::from_secs(20), "the call never returned");
+        if h.clock.is_manual() {
+            h.clock.advance(Duration::from_millis(50));
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let result = calling.join().expect("no panic").expect("one reply");
+    assert_eq!(result.get("result"), Some("REGROUPED"));
+    let report = h.stop(running);
+    assert_eq!(report.results, 1, "one reply");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert!(
+        replies(h, &reply_key(&task)).is_empty(),
+        "the caller deleted its reply key"
     );
     assert_fast_stream_is_clean(h, "fast-1");
 }

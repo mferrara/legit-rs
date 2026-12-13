@@ -610,6 +610,12 @@ mod tests {
                 }
             }
         }
+        // The panic is answered and failed, and lowered `in_flight` as it unwound...
+        let stats = server.stats();
+        assert_eq!(
+            (stats.in_flight, stats.done, stats.failed, stats.released),
+            (0, 2, 1, 0)
+        );
         server.stop();
         server.join().expect("the server stops");
         assert_eq!(answered, [false, true], "the panic is answered as an error");

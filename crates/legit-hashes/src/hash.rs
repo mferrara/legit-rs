@@ -249,9 +249,10 @@ impl Hash {
     /// most `d` chunks.
     ///
     /// To find near matches in a database, store each key in an indexed integer column. To look a
-    /// hash up within distance `d`, split it with `count = d + 1`, select the rows where any key
-    /// column equals the query's key at the same position, then keep only the candidates whose
-    /// exact [`distance`](Self::distance) is at most `d`:
+    /// hash up within distance `d`, split it with `count = max(d + 1, bits / 64)`: `d + 1` for a
+    /// 64-bit hash, and at least 4 for a 256-bit one, whose keys can't be wider than 64 bits. Select
+    /// the rows where any key column equals the query's key at the same position, then keep only
+    /// the candidates whose exact [`distance`](Self::distance) is at most `d`:
     ///
     /// ```sql
     /// CREATE TABLE images (id BIGINT PRIMARY KEY, phash BIGINT,
@@ -262,11 +263,12 @@ impl Hash {
     /// WHERE k0 = ?1 OR k1 = ?2 OR k2 = ?3 OR k3 = ?4 OR k4 = ?5;
     /// ```
     ///
-    /// For a 256-bit hash, `d + 1` keys of `256 / (d + 1)` bits each: 16 keys of 16 bits find
-    /// every match within 15 bits. A key narrower than about 16 bits matches a large share of any
-    /// table, so the lookup reads many candidates; Meta's suggested starting threshold for PDQ, 31
-    /// bits, needs 32 keys of 8 bits, which suits a small table or an index built for Hamming
-    /// search better than this scheme.
+    /// For a 256-bit hash, 4 keys of 64 bits find every match within 3 bits, and past that `d + 1`
+    /// keys of about `256 / (d + 1)` bits each: 16 keys of 16 bits find every match within 15 bits.
+    /// A key narrower than about 16 bits matches a large share of any table, so the lookup reads
+    /// many candidates; Meta's suggested starting threshold for PDQ, 31 bits, needs 32 keys of 8
+    /// bits, which suits a small table or an index built for Hamming search better than this
+    /// scheme.
     ///
     /// ```
     /// use legit_hashes::{Algorithm, Hash};

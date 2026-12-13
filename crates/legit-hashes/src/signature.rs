@@ -455,9 +455,12 @@ impl Signature {
     /// values in different bands give different keys, so every key of a signature can share one
     /// indexed column, or each can have a column of its own.
     ///
-    /// A key compares only with keys of the same algorithm and the same `bands`: the keys of
-    /// `minhash-v1` and `minhash-legacy-v1` signatures of the same set differ, and nothing in a key
-    /// says which algorithm made it, so keep each algorithm's keys apart. Two sets with
+    /// A key hashes the band's index and values and nothing else, so nothing in it says which
+    /// algorithm or which band count made it: a `minhash-v1` and a `minhash-legacy-v1` signature
+    /// with equal values give equal keys, as every empty signature does. Keeping the two
+    /// definitions apart, and band counts apart, is the caller's job: one definition and one
+    /// `bands` per column, or the algorithm's id stored beside the keys. Under the usual model of
+    /// MinHash, in which each value comes from an independent random permutation, two sets with
     /// Jaccard similarity `s` share at least one key at the same position with probability
     /// `1 - (1 - s^r)^b` for `b` bands of `r` values:
     ///

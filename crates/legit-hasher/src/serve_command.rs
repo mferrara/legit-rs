@@ -15,7 +15,7 @@ use legit_hasher::serve::{
 };
 use legit_streams::{RedisStreams, Streams};
 
-use crate::{HELP_ASKED, Usage, number};
+use crate::{HELP_ASKED, Usage, flag_value, flags, not_an_option, number, number_within, split_flag, switch};
 
 /// The environment variable `--redis` defaults to, so a password needn't be on the command line.
 const REDIS_URL_VARIABLE: &str = "LEGIT_HASHER_REDIS_URL";
@@ -49,19 +49,32 @@ struct Arguments {
 /// Run `legit-hasher serve` with the arguments after the command.
 pub(crate) fn serve(rest: &[String]) -> Result<ExitCode, Usage> {
     let mut arguments = parse(rest)?;
-    for path in &arguments.hosts_files {
-        let text = std::fs::read_to_string(path)
-            .map_err(|error| Usage(format!("couldn't read `{}`: {error}", path.display())))?;
-        arguments.fetch = arguments
-            .fetch
-            .clone()
-            .allow_hosts_from(&text)
-            .map_err(|message| Usage(format!("`{}`, {message}", path.display())))?;
+    // Each file read as `FetchPolicy::allow_hosts_from` reads it, a host a line, but an error names
+    // the file and the entry by their positions, never their text...
+    for (file, path) in arguments.hosts_files.iter().enumerate() {
+        let file = file + 1;
+        let text = std::fs::read_to_string(path).map_err(|error| {
+            Usage(format!(
+                "the file given to `--allow-hosts-file` number {file} couldn't be read: {error}"
+            ))
+        })?;
+        for (line, entry) in text.lines().enumerate() {
+            let entry = entry.trim();
+            if entry.is_empty() || entry.starts_with('#') {
+                continue;
+            }
+            arguments.fetch = arguments.fetch.clone().allow_host(entry).map_err(|_| {
+                Usage(format!(
+                    "line {} of the file given to `--allow-hosts-file` number {file} isn't a host: it takes {TAKES_HOST}",
+                    line + 1
+                ))
+            })?;
+        }
     }
     let stats_file = arguments
         .stats_file
         .as_ref()
-        .map(|path| StatsFile::new(path).map_err(|error| Usage(format!("`--stats-file {}`: {error}", path.display()))))
+        .map(|path| StatsFile::new(path).map_err(|error| Usage(format!("`--stats-file`: {error}"))))
         .transpose()?;
     let events_file = events_file(&arguments, stats_file.as_ref())?;
     #[cfg(unix)]
@@ -72,10 +85,7 @@ pub(crate) fn serve(rest: &[String]) -> Result<ExitCode, Usage> {
         .or_else(|| std::env::var(REDIS_URL_VARIABLE).ok())
         .ok_or_else(|| Usage(format!("`serve` needs `--redis URL`, or `{REDIS_URL_VARIABLE}` set")))?;
     if !legit_streams::is_valid_kind(&arguments.kind) {
-        return Err(Usage(format!(
-            "`--kind` is 1 to 16 of `a-z`, `0-9`, `_` and `-`, not `{}`",
-            arguments.kind
-        )));
+        return Err(Usage("`--kind` is 1 to 16 of `a-z`, `0-9`, `_` and `-`".to_owned()));
     }
     let prefix = arguments
         .consumer
@@ -223,7 +233,7 @@ fn events_socket(arguments: &Arguments) -> Result<Option<serve::EventsSocket>, U
     }
     serve::EventsSocket::new(path)
         .map(Some)
-        .map_err(|error| Usage(format!("`--events-socket {}`: {error}", path.display())))
+        .map_err(|error| Usage(format!("`--events-socket`: {error}")))
 }
 
 /// The events file `--events-file` names, checked as the stats file is, or `None` without it, when
@@ -236,7 +246,7 @@ fn events_file(arguments: &Arguments, stats_file: Option<&StatsFile>) -> Result<
             (None, Some(_)) => Err(Usage("`--events-max` goes with `--events-file`".to_owned())),
         };
     };
-    let file = EventsFile::new(path).map_err(|error| Usage(format!("`--events-file {}`: {error}", path.display())))?;
+    let file = EventsFile::new(path).map_err(|error| Usage(format!("`--events-file`: {error}")))?;
     if let Some(stats_file) = stats_file {
         let (stats, events) = (stats_file.path(), file.path());
         if same_file(stats, events) {
@@ -245,11 +255,13 @@ fn events_file(arguments: &Arguments, stats_file: Option<&StatsFile>) -> Result<
             ));
         }
         // Each file is written beside itself, to its name plus `.tmp`, then renamed over it...
-        for (path, other, flag) in [(events, stats, "--stats-file"), (stats, events, "--events-file")] {
+        for (path, own, other, flag) in [
+            (events, "--events-file", stats, "--stats-file"),
+            (stats, "--stats-file", events, "--events-file"),
+        ] {
             if same_file(path, &temporary(other)) {
                 return Err(Usage(format!(
-                    "`{}` is the temporary file `{flag}` is written through; give it another name",
-                    path.display()
+                    "`{own}` names the temporary file `{flag}` is written through; give it another name"
                 )));
             }
         }
@@ -330,7 +342,7 @@ fn interval(flag: &str, text: &str) -> Result<Duration, Usage> {
         .filter(|interval| (MIN_EVENTS_INTERVAL..=MAX_EVENTS_INTERVAL).contains(interval))
         .ok_or_else(|| {
             Usage(format!(
-                "`{flag}` takes seconds from {} to {}, such as 0.5, not `{text}`",
+                "`{flag}` takes seconds from {} to {}, such as 0.5",
                 MIN_EVENTS_INTERVAL.as_secs_f64(),
                 MAX_EVENTS_INTERVAL.as_secs_f64()
             ))
@@ -359,6 +371,7 @@ fn heartbeat(server: &Server, consumer: &str, state: &str) {
         failed = stats.failed,
         fast_done = stats.fast_done,
         fast_failed = stats.fast_failed,
+        released = stats.released,
         fetched = stats.fetched,
         fetched_bytes = stats.fetched_bytes,
         connections_opened = stats.connections_opened,
@@ -387,6 +400,19 @@ fn host_name() -> String {
     if name.is_empty() { "host".to_owned() } else { name }
 }
 
+/// What `--allow-host`, and each line of an `--allow-hosts-file`, takes.
+const TAKES_HOST: &str = "a name such as `images.example.com` or `*.example.com`, or an address, with an optional `:port` and no scheme, user \
+     or path";
+
+/// What `--allow-range` takes.
+const TAKES_RANGE: &str = "an address, or a CIDR range such as `10.0.0.0/8`";
+
+/// The usage error for the `given`th `--allow-host` or `--allow-range` refused: which one, by its
+/// position, and what the flag takes, never the value.
+fn refused(flag: &str, given: usize, takes: &str) -> Usage {
+    Usage(format!("`{flag}` number {given} isn't valid: it takes {takes}"))
+}
+
 fn parse(rest: &[String]) -> Result<Arguments, Usage> {
     let mut arguments = Arguments {
         redis: None,
@@ -408,18 +434,14 @@ fn parse(rest: &[String]) -> Result<Arguments, Usage> {
         events_socket: None,
         settings: ServeConfig::new("", 0).settings,
     };
-    let mut iter = rest.iter();
-    while let Some(flag) = iter.next() {
-        let (flag, inline) = match flag.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
-            _ => (flag.as_str(), None),
-        };
-        let mut value = || {
-            inline
-                .clone()
-                .or_else(|| iter.next().cloned())
-                .ok_or_else(|| Usage(format!("`{flag}` needs a value")))
-        };
+    let (mut hosts_given, mut ranges_given) = (0, 0);
+    let mut iter = rest.iter().enumerate();
+    while let Some((position, argument)) = iter.next() {
+        let (flag, inline) = split_flag(argument);
+        if !matches!(flag, "--help" | "-h") && !flags::SERVE.contains(&flag) {
+            return Err(not_an_option(flag, position));
+        }
+        let mut value = || flag_value(flag, inline, &mut iter);
         let seconds = |text: String| number::<u64>(flag, &text, 1).map(Duration::from_secs);
         match flag {
             "--redis" => arguments.redis = Some(value()?),
@@ -428,15 +450,23 @@ fn parse(rest: &[String]) -> Result<Arguments, Usage> {
             "--consumer" => arguments.consumer = Some(value()?),
             "--jobs" => arguments.jobs = Some(number(flag, &value()?, 1)?),
             "--fast-jobs" => arguments.fast_jobs = number(flag, &value()?, 1)?,
-            "--no-fast" => arguments.no_fast = true,
+            "--no-fast" => arguments.no_fast = switch(flag, inline)?,
             "--allow-host" => {
-                arguments.fetch = arguments.fetch.allow_host(&value()?).map_err(Usage)?;
+                hosts_given += 1;
+                arguments.fetch = arguments
+                    .fetch
+                    .allow_host(&value()?)
+                    .map_err(|_| refused(flag, hosts_given, TAKES_HOST))?;
             }
             "--allow-hosts-file" => arguments.hosts_files.push(PathBuf::from(value()?)),
             "--allow-range" => {
-                arguments.fetch = arguments.fetch.allow_range(&value()?).map_err(Usage)?;
+                ranges_given += 1;
+                arguments.fetch = arguments
+                    .fetch
+                    .allow_range(&value()?)
+                    .map_err(|_| refused(flag, ranges_given, TAKES_RANGE))?;
             }
-            "--allow-http" => arguments.fetch.allow_http = true,
+            "--allow-http" => arguments.fetch.allow_http = switch(flag, inline)?,
             "--max-fetch-bytes" => arguments.fetch.max_bytes = number(flag, &value()?, 1)?,
             "--connect-timeout" => arguments.fetch.connect_timeout = seconds(value()?)?,
             "--fetch-timeout" => arguments.fetch.timeout = seconds(value()?)?,
@@ -462,21 +492,15 @@ fn parse(rest: &[String]) -> Result<Arguments, Usage> {
                     "`--events-socket` sends to a Unix domain socket, which this platform doesn't have".to_owned(),
                 ));
             }
-            "--events-max" => {
-                let text = value()?;
-                let max: usize = number(flag, &text, 1)?;
-                if max > MAX_EVENTS_MAX {
-                    return Err(Usage(format!(
-                        "`{flag}` takes a whole number from 1 to {MAX_EVENTS_MAX}, not `{text}`"
-                    )));
-                }
-                arguments.events_max = Some(max);
-            }
-            "--timings" => arguments.settings.timings = true,
+            "--events-max" => arguments.events_max = Some(number_within(flag, &value()?, 1, MAX_EVENTS_MAX)?),
+            "--timings" => arguments.settings.timings = switch(flag, inline)?,
             "--max-pixels" => arguments.settings.max_pixels = Some(number(flag, &value()?, 1)?),
             "--max-text-bytes" => arguments.settings.max_text_bytes = Some(number(flag, &value()?, 0)?),
-            "--help" | "-h" => return Err(Usage(HELP_ASKED.to_owned())),
-            _ => return Err(Usage(format!("`{flag}` isn't an option here"))),
+            "--help" | "-h" => {
+                switch(flag, inline)?;
+                return Err(Usage(HELP_ASKED.to_owned()));
+            }
+            _ => return Err(not_an_option(flag, position)),
         }
     }
     Ok(arguments)

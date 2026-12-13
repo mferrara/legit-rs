@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use legit_hamming::{
-    Cut, Hit, HitList, Isa, Memory, MultiIndex, Options, Planned, Records, Scan, Search, Share, Stop, Strategy, Value,
-    Verify, search, search_batch, snapshot,
+    Cut, Hit, HitList, Isa, Memory, MultiIndex, Options, Planned, Records, Reference, Scan, Search, Share, Stop,
+    Strategy, Value, Verify, search, search_batch, snapshot,
 };
 
-use crate::support::{Rng, TempDir, Watched, with_ids};
+use crate::support::{Rng, TempDir, Watched, map, with_ids};
 
 fn records() -> Arc<Records<u64>> {
     // Ids 10, 20, ... with values at distances 3, 1, 2, 1, 0, 5 from 0...
@@ -95,6 +95,36 @@ fn a_spent_time_budget_says_the_result_was_cut_by_time() {
         assert_eq!(found.cut_by, Some(Cut::Time));
         assert!(found.matches.iter().all(|m| m.distance == 0));
     }
+}
+
+#[test]
+fn a_spent_time_budget_cuts_a_small_search_on_every_variant() {
+    // Fewer records than the clock's interval of work: a deadline read only every thousand records
+    // would never be seen...
+    let values: Vec<u64> = (0..100u64).map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15)).collect();
+    let records = Arc::new(Records::from_values(values).expect("fits"));
+    let options = Options::new(64).time_budget(Duration::ZERO);
+    let index = MultiIndex::new(Arc::clone(&records), 4, 1).expect("valid");
+    let dir = TempDir::new();
+    snapshot::write(&dir.0, &records, 1_000).expect("written");
+    let mapped = map::<u64>(&dir.0, Verify::Full).expect("mapped");
+    let found = [
+        search(&Reference::new(Arc::clone(&records)), 0, &options),
+        search(&mapped, 0, &options),
+        search(&Scan::new(Arc::clone(&records)), 0, &options),
+        search(&index, 0, &options),
+        search(&Planned::new(Arc::clone(&records), 0, 1), 0, &options),
+        search(&Planned::new(Arc::clone(&records), 64 << 20, 1), 0, &options),
+    ];
+    for found in found {
+        assert_eq!(found.cut_by, Some(Cut::Time));
+        assert_eq!(found.candidates, 0);
+        assert!(found.matches.is_empty());
+    }
+    // ...and with time to spare, every one finds all 100.
+    let options = Options::new(64).time_budget(Duration::from_secs(60));
+    assert_eq!(search(&Scan::new(Arc::clone(&records)), 0, &options).matches.len(), 100);
+    assert_eq!(search(&index, 0, &options).matches.len(), 100);
 }
 
 #[test]

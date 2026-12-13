@@ -50,7 +50,9 @@ const TRANSPARENT: u64 = 765;
 ///
 /// Each band has exactly 32 of its 64 bits set when its block values are distinct and no value
 /// other than one above the median lies within 1 of it. A band of equal values is all clear or all
-/// set; a flat image hashes to all zeros unless it's brighter than mid-grey.
+/// set, so an image of one color at least 16 pixels on each side hashes to all zeros unless it's
+/// brighter than mid-gray. On a shorter side, where some blocks get nothing, such an image's
+/// blocks aren't equal, and its hash needn't be all zeros or all ones.
 ///
 /// The C blockhash agrees except at a tie: it sums in `f32`, and for a size 16 doesn't divide it
 /// truncates the block area to an integer before it computes `half`.

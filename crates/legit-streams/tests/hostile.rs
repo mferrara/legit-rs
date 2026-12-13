@@ -73,14 +73,27 @@ fn a_task_naming_a_field_twice_is_refused() {
 
 #[test]
 fn a_task_of_another_version_is_refused() {
-    for version in ["2", "0", " ", " 1", "1 ", "1.0", "v1", "01"] {
+    // The error carries a version number as sent, and never anything else of the field...
+    for (version, carried) in [
+        ("2", "2"),
+        ("0", "0"),
+        ("01", "01"),
+        ("123456789", "123456789"),
+        ("1234567890", ""),
+        (" ", ""),
+        (" 1", ""),
+        ("1 ", ""),
+        ("1.0", ""),
+        ("v1", ""),
+        ("secret-token-of-the-producer", ""),
+    ] {
         let fields: Vec<_> = valid_task()
             .into_iter()
             .map(|(name, value)| if name == "v" { (name, version) } else { (name, value) })
             .collect();
         assert_eq!(
             parse_task(&raw(&fields)),
-            Err(Error::UnsupportedVersion(version.to_owned())),
+            Err(Error::UnsupportedVersion(carried.to_owned())),
             "{version:?}"
         );
     }
@@ -426,14 +439,19 @@ fn malformed_entry_ids_are_refused() {
 }
 
 #[test]
-fn debug_output_never_shows_a_payload() {
-    let task = Task::builder("app", "recording", "7")
-        .field("audio_url", "https://files.example.com/a.m4a?signature=secret-token")
-        .build()
-        .expect("a valid task");
-    let shown = format!("{task:?}");
-    assert!(shown.contains("audio_url"), "{shown}");
-    assert!(!shown.contains("secret-token"), "{shown}");
+fn debug_output_never_shows_a_fields_value() {
+    let builder = Task::builder("zqsource", "zqtype", "7")
+        .task_id("zqtask_01J0000000000000000000000A")
+        .task_name("zqname")
+        .reply_to("results:zqsource:hash")
+        .field("audio_url", "https://files.example.com/a.m4a?signature=secret-token");
+    let task = builder.clone().build().expect("a valid task");
+    for shown in [format!("{task:?}"), format!("{builder:?}")] {
+        assert!(shown.contains("audio_url"), "{shown}");
+        // No value: not the payload, nor the task id, the task's name, its source or its types...
+        assert!(!shown.contains("secret-token"), "{shown}");
+        assert!(!shown.contains("zq"), "{shown}");
+    }
     let result = TaskResult::success("app_1")
         .field("result", "private transcript")
         .build()

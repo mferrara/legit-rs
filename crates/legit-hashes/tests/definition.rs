@@ -346,6 +346,48 @@ fn the_shingles_tokeniser_takes_every_window_of_characters() -> legit_hashes::Re
     Ok(())
 }
 
+/// The tokeniser's windows, taken the plain way: every character boundary in a vector, and each
+/// shingle the bytes between boundary `i` and boundary `i + size`.
+fn naive_shingles(text: &str, size: usize) -> Vec<&str> {
+    let mut boundaries: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
+    boundaries.push(text.len());
+    let chars = boundaries.len() - 1;
+    if chars == 0 {
+        return Vec::new();
+    }
+    let size = size.min(chars);
+    (0..=chars - size)
+        .map(|i| &text[boundaries[i]..boundaries[i + size]])
+        .collect()
+}
+
+#[test]
+fn the_shingles_tokeniser_gives_the_windows_of_its_definition() -> legit_hashes::Result<()> {
+    let texts = [
+        "",
+        "a",
+        "ab",
+        "The quick brown fox",
+        "crème brûlée",
+        "日本語のテキスト",
+        "a\u{1F600}b\u{10FFFF}c\u{80}\u{7FF}\u{800}\u{FFFF}\u{10000}",
+        "  spaces\tand\nlines  ",
+    ];
+    for text in texts {
+        for size in 1..=text.chars().count() + 2 {
+            let expected = naive_shingles(text, size);
+            let mut shingles = shingles_v1(text, size)?;
+            for left in (0..=expected.len()).rev() {
+                assert_eq!(shingles.size_hint(), (left, Some(left)), "{text:?} {size}");
+                let next = shingles.next();
+                assert_eq!(next, expected.get(expected.len() - left).copied(), "{text:?} {size}");
+            }
+            assert_eq!(shingles.next(), None, "{text:?} {size}: the iterator stays done");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn shingle_and_word_features_hash_their_utf8_bytes() -> legit_hashes::Result<()> {
     let (cre, rem) = (sip("crè".as_bytes()), sip("rèm".as_bytes()));

@@ -149,7 +149,9 @@ pub struct FastWorkerConfig {
     /// How long a reply key lives after each reply is added to it, so a reply whose caller gave up
     /// doesn't stay. Whole seconds, at least 1; 60 s by default, the contract's reference value.
     pub reply_ttl: Duration,
-    /// The bounds on a task the worker reads and a result it writes.
+    /// The bounds on a task the worker reads and a result it writes. They must hold the worker's
+    /// own smallest error result, with a 64-byte task id, its consumer name and 64 bytes of
+    /// message, or the worker is refused: a worker never writes a result over them.
     pub limits: Limits,
 }
 
@@ -194,6 +196,7 @@ impl FastWorkerConfig {
             }
         }
         worker::check_task_stream(&self.stream)?;
+        worker::check_result_room(&self.limits, &self.consumer)?;
         if !is_valid_kind(&self.kind) {
             return invalid("`kind` must be 1 to 16 lowercase ASCII letters, digits, `_` and `-`");
         }
@@ -213,7 +216,10 @@ impl FastWorkerConfig {
 /// The worker side of the fast lane. It reads a fast task stream with a consumer group and answers
 /// each task on the task's own reply key, while its caller waits:
 ///
-/// - It creates the group when missing, and again when it goes.
+/// - It creates the group when missing, and again, from `0`, when it goes. A request it is still
+///   running, delivered again by the new group, isn't run a second time: the running handler
+///   answers it and acknowledges it. One that another worker left in the stream is a new request
+///   again, and may be answered a second time; its caller takes the first reply only.
 /// - A task whose `reply_to` fails [`is_valid_rpc_reply_to`] for its `task_id` and the worker's
 ///   [`FastWorkerConfig::kind`] is acknowledged and deleted unanswered.
 /// - Then a task whose `deadline_ms`, a plain decimal integer of Unix milliseconds, is before the
@@ -465,8 +471,13 @@ impl FastRun {
 
     fn read_loop(self: &Arc<Self>) {
         let config = &self.config;
-        while !self.stopping() {
+        loop {
+            // The generation first: a stop that lands after the flag is read still ends the waits
+            // below, since its raise changes the generation they were given...
             let seen = self.control.wake.seen();
+            if self.stopping() {
+                break;
+            }
             let free = config.concurrency.saturating_sub(self.lock_flights().len());
             if free == 0 {
                 self.clock.wait(Some((&self.control.wake, seen)), None);
@@ -500,7 +511,15 @@ impl FastRun {
     }
 
     /// Check an entry's reply key and deadline, then run it or delete it.
+    ///
+    /// An entry this worker already runs is left to its running handler, which answers it and
+    /// acknowledges it: a group made again from `0` after `NOGROUP` delivers every entry still in
+    /// the stream again, the running ones included, and none of them runs twice here.
     fn admit(self: &Arc<Self>, entry: Entry) {
+        if self.lock_flights().contains_key(&entry.id) {
+            tracing::warn!(entry = %entry.id, "A fast entry delivered again while its handler runs; it isn't run twice");
+            return;
+        }
         let Some(reply_key) = reply_key_of(&entry.fields, &self.config.kind) else {
             tracing::warn!(entry = %entry.id, "The entry's `reply_to` isn't the reply key of its `task_id`; deleted unanswered");
             self.invalid.fetch_add(1, Ordering::SeqCst);
@@ -641,7 +660,11 @@ impl FastRun {
         let result = result
             .worker_id(&config.consumer)
             .processing_ms(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
-        let fields = worker::result_fields(&config.limits, result, origin);
+        let Some(fields) = worker::result_fields(&config.limits, result, origin) else {
+            tracing::warn!(entry = %id, "No reply to the entry fits the worker's limits; it's deleted unanswered");
+            self.delete(id);
+            return;
+        };
         match self
             .streams
             .xadd_expire(reply_key, &fields::as_bytes(&fields), config.reply_ttl)
@@ -741,7 +764,8 @@ const fn is_past(now_ms: u64, deadline: u64) -> bool {
 ///
 /// [`FastCaller::call`] adds the task to the fast task stream with a reply key of its own and a
 /// deadline, blocks on the reply key, deletes it, and returns the result, or
-/// [`Error::Timeout`] when none came in time. See [`FastWorker`] for a full exchange.
+/// [`Error::Timeout`] when none came in time, having tried to take the task back. See
+/// [`FastWorker`] for a full exchange.
 ///
 /// ```
 /// use std::time::Duration;
@@ -841,16 +865,18 @@ impl FastCaller {
     ///
     /// # Errors
     ///
-    /// - [`Error::Timeout`] when no reply came within `timeout`. The call has deleted its task
-    ///   from the stream, so no worker starts it, and its reply key, and a reply that comes later
-    ///   expires with the key. Fall back.
+    /// - [`Error::Timeout`] when no reply came within `timeout`. The call has tried to delete its
+    ///   task from the stream and its reply key, best effort: a deletion that fails is logged, not
+    ///   retried. A worker that reads the task after its deadline deletes it unanswered, one
+    ///   already running it answers on the key, and a reply that comes later expires with the key.
+    ///   Fall back.
     /// - [`Error::InvalidConfig`] when the caller's stream begins with `results:` or `dead:`, and
     ///   [`Error::InvalidValue`] when the reply key wouldn't pass [`is_valid_rpc_reply_to`], such
     ///   as for a caller whose kind fails [`is_valid_kind`]; nothing is sent.
     /// - [`Error::TooLarge`] when the request, the task with `reply_to`, `deadline_ms` and, for a
     ///   task read without one, `v` added, is over the default [`Limits`]; nothing is sent.
     /// - [`Error::Redis`] when the task can't be sent or the key can't be read; after a failed
-    ///   read the task and key are deleted as on a timeout.
+    ///   read the call tries to delete the task and key as on a timeout.
     ///
     /// ```
     /// use std::time::Duration;

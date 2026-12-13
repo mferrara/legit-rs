@@ -44,6 +44,12 @@ fn probes_count_the_keys_within_each_chunk_radius() {
     // Past what a u64 holds, it saturates rather than overflowing...
     assert_eq!(probes(64, &[Some(64); 2]), u64::MAX);
     assert_eq!(probes(16, &chunk_radii(4, u32::MAX)), 4 * 65_536);
+    // ...however wide the chunk, where a binomial alone passes what 128 bits hold, and at once...
+    assert_eq!(probes(200, &[Some(200)]), u64::MAX);
+    assert_eq!(probes(u32::MAX, &[Some(3)]), u64::MAX);
+    assert_eq!(probes(u32::MAX, &[Some(u32::MAX)]), u64::MAX);
+    assert_eq!(probes(200, &[Some(1)]), 201);
+    assert_eq!(probes(200, &[Some(2)]), 1 + 200 + 19_900);
     assert!(chunk_radii(0, 8).is_empty());
 }
 

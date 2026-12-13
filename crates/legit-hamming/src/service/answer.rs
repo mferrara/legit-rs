@@ -374,6 +374,10 @@ impl Service {
                         first_seq: log.first_seq,
                         last_seq: log.last_seq,
                         base_seq: log.base_seq,
+                        not_shortened: view.not_shortened.as_ref().map(|not| NotShortenedObject {
+                            snapshot: not.snapshot.clone(),
+                            reason: not.reason.clone(),
+                        }),
                     },
                     held: HeldObject {
                         values,
@@ -551,6 +555,16 @@ struct LogObject {
     first_seq: Option<u64>,
     last_seq: u64,
     base_seq: u64,
+    /// The snapshot the last covering swap couldn't shorten the log on, and why; absent once a
+    /// swap shortened it or found nothing to drop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    not_shortened: Option<NotShortenedObject>,
+}
+
+#[derive(Serialize)]
+struct NotShortenedObject {
+    snapshot: String,
+    reason: String,
 }
 
 #[derive(Serialize)]

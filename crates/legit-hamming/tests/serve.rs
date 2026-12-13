@@ -703,11 +703,11 @@ fn a_change_is_refused_before_it_is_applied_when_its_reply_could_not_be_written(
         ),
         ("stats", json!({"format": 1, "index": "m"}).to_string()),
     ];
-    assert_eq!(legit_hamming::serve::CHANGE_RESULT_BYTES, 4_096);
+    assert_eq!(legit_hamming::serve::CHANGE_RESULT_BYTES, 5_120);
     let mut step = 0;
     for (kind, options) in &kinds {
         // Around the room a change needs, and around the room its reply takes...
-        for left in [16, 100, 1_000, 2_500, 4_000, 4_095, 4_096, 4_200, 8_000] {
+        for left in [16, 100, 1_000, 2_500, 4_096, 4_200, 5_119, 5_120, 8_000] {
             step += 1;
             let task_id = format!("app_r{step}");
             let base = || {
@@ -746,7 +746,7 @@ fn a_change_is_refused_before_it_is_applied_when_its_reply_could_not_be_written(
                 .bulk(&[base().build().expect("a task")])
                 .remove(&task_id)
                 .expect("a result");
-            if left < 4_096 {
+            if left < 5_120 {
                 assert_eq!(told.error_type(), Some("invalid_task"), "{kind} with {left} bytes left");
                 assert!(
                     again.is_success() || again.error_type() == Some("conflict"),
